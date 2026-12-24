@@ -104,6 +104,8 @@ export class HUD {
   root = el('div', 'hud');
   /** Where, when and how much: one plant label, written small. */
   private zoneChip = el('div', 'hud-place');
+  /** How much of this place she has grown over. */
+  private coverLine = el('div', 'hud-cover');
   private timeChip = el('div', 'hud-chip');
   private weatherIcon = el('span', 'chip-icon');
   private clockText = document.createTextNode('');
@@ -153,7 +155,7 @@ export class HUD {
     this.toolBtn.setAttribute('aria-label', 'Garden');
     const line = el('div', 'hud-line');
     line.append(this.timeChip, this.coinChip);
-    left.append(this.zoneChip, line);
+    left.append(this.zoneChip, this.coverLine, line);
     const right = el('div', 'hud-buttons');
     this.musicControl = new MusicControl(game.audio.music);
     right.append(this.musicControl.button, this.truckBtn, this.toolBtn, this.journalBtn, this.basketBtn);
@@ -283,7 +285,8 @@ export class HUD {
     const cover = zone === 'greenhouse' ? 0 : this.game.lush.zoneCover[zone] ?? 0;
     const room = this.game.currentRoom();
     const place = room === 'living' ? 'Home' : zone === 'greenhouse' ? ZONES.greenhouse.name : regionLabel(state, zone);
-    setText(this.zoneChip, cover >= 0.01 ? `${place} · ${Math.round(cover * 100)}% yours` : place);
+    setText(this.zoneChip, place);
+    setText(this.coverLine, cover >= 0.01 ? `${Math.round(cover * 100)}% yours` : '');
     setText(this.coinText, String(state.coins));
     const tools = this.game.tools.active;
     setIcon(this.toolBtn, tools ? 'stop' : state.player.inGreenhouse ? 'chair' : 'sprig');

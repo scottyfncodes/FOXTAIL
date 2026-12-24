@@ -1,3 +1,4 @@
+import { fillScreen } from './Viewport';
 import type { Facing, GameState, OwnedPlant } from '../state';
 import { makeUid } from '../state';
 import { loadOrCreate, saveGame, resetGame } from './SaveManager';
@@ -495,8 +496,7 @@ export class Game {
 
   private handleResize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const { w, h } = fillScreen();
     this.canvas.width = Math.floor(w * dpr);
     this.canvas.height = Math.floor(h * dpr);
     this.canvas.style.width = `${w}px`;

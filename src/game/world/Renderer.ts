@@ -175,25 +175,19 @@ export function foliageHides(wx: number, wy: number, sf: number, big: number, x:
 }
 
 /**
- * The screen area a plant in this bed may draw into: the bed itself, and
- * straight up above it (a tall plant still stands tall), but nothing to
- * either side or below.
+ * The soil of a bed, on screen: the shade its plants stand in stays on it.
  */
-export function bedColumn(camera: Pick<Camera, 'worldToScreen'>, bed: Pick<GardenBed, 'x' | 'y' | 'w' | 'h' | 'shape'>): Path2D {
+export function bedSoil(camera: Pick<Camera, 'worldToScreen'>, bed: Pick<GardenBed, 'x' | 'y' | 'w' | 'h' | 'shape'>): Path2D {
   const m = 0.06;
   const tl = camera.worldToScreen((bed.x - m) * TILE_SIZE, (bed.y - m) * TILE_SIZE);
   const br = camera.worldToScreen((bed.x + bed.w + m) * TILE_SIZE, (bed.y + bed.h + m) * TILE_SIZE);
-  const top = tl.y - 1e5;
   const path = new Path2D();
   if (bed.shape === 'oval') {
     const cx = (tl.x + br.x) / 2;
     const cy = (tl.y + br.y) / 2;
-    path.moveTo(tl.x, top);
-    path.lineTo(tl.x, cy);
-    path.ellipse(cx, cy, (br.x - tl.x) / 2, (br.y - tl.y) / 2, 0, Math.PI, 0, true);
-    path.lineTo(br.x, top);
+    path.ellipse(cx, cy, (br.x - tl.x) / 2, (br.y - tl.y) / 2, 0, 0, Math.PI * 2);
   } else {
-    path.rect(tl.x, top, br.x - tl.x, br.y - top);
+    path.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
   }
   path.closePath();
   return path;
@@ -1589,21 +1583,18 @@ export class Renderer {
       ctx.fillStyle = 'rgba(10,24,8,0.22)';
       return;
     }
-    // A plant in a garden bed fills out only as far as the bed: its leaves,
-    // offshoots and shade stop at the edging instead of spilling onto the
-    // ground around it. It may still grow up as tall as it likes.
+    // A plant in a garden bed keeps its shade on the soil, but its leaves
+    // reach out over the edging as far as they grow: never cut off short.
     const bedId = p.location.kind === 'wild' ? p.location.bedId : undefined;
     const bed = bedId ? state.gardenBeds.find((b) => b.id === bedId) : undefined;
     if (bed) {
       ctx.save();
-      ctx.clip(bedColumn(camera, bed));
+      ctx.clip(bedSoil(camera, bed));
     }
     ctx.fillStyle = 'rgba(10,24,8,0.22)';
     ctx.beginPath();
     ctx.ellipse(s.x, s.y + tile * 0.04, spread, spread * 0.4, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Not yet picked: the same breathing gold ring a patch you've never had wears.
-    if (cue) drawPatchRing(ctx, s.x, s.y + tile * 0.04, tile, 'new', now, p.seed);
     if (titan) {
       // A Titan's deep pool of shade, wider than its own leaves.
       ctx.fillStyle = 'rgba(8,20,6,0.16)';
@@ -1611,6 +1602,9 @@ export class Renderer {
       ctx.ellipse(s.x, s.y + tile * 0.06, spread * 1.6, spread * 0.6, 0, 0, Math.PI * 2);
       ctx.fill();
     }
+    if (bed) ctx.restore();
+    // Not yet picked: the same breathing gold ring a patch you've never had wears.
+    if (cue) drawPatchRing(ctx, s.x, s.y + tile * 0.04, tile, 'new', now, p.seed);
     // Foliage between the camera and Ellen fades, so she never gets lost in
     // the jungle she planted, and so does a big plant standing over a patch
     // or a garden piece: what you can use always shows through.
@@ -1618,7 +1612,6 @@ export class Renderer {
     if (foliageHides(wx, wy, sf, big, state.player.x, state.player.y) || (sf * big >= 4.5 && this.hidesSomething(state, wx, wy, sf, big))) ctx.globalAlpha = 0.45;
     if (sprite) this.blitPlantSprite(sprite, s.x, s.y + tile * 0.05, p.seed, 'ground', now, state.weather.condition === 'rain');
     ctx.globalAlpha = 1;
-    if (bed) ctx.restore();
     if (cue) this.drawPickupLeaf(s.x, s.y - tile * 0.35, tile, now, PICKUP_LEAF, p.seed);
     const mystery = this.mysteryCues?.get(p.id);
     if (mystery === 'star') this.drawNightGlints(s.x, s.y - tile * (0.25 + sf * 0.12) * look.size, tile, now, p.seed);
