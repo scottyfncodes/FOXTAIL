@@ -56,3 +56,15 @@ describe('what the ground looks like against what it is', () => {
     expect(isWater(CREEK_WATER.x + 1, 5)).toBe(true);
   });
 });
+
+describe('plants in garden beds', () => {
+  it('lets go of the bed before drawing the plant, so leaves overhang the edging uncut', () => {
+    const from = rendererSource.indexOf('private drawWildPlant(');
+    const draw = rendererSource.slice(from, rendererSource.indexOf('private hidesSomething(', from));
+    const clipped = draw.indexOf('ctx.clip(');
+    const freed = draw.indexOf('if (bed) ctx.restore()');
+    expect(clipped).toBeGreaterThan(-1);
+    expect(freed).toBeGreaterThan(clipped);
+    expect(draw.indexOf('this.blitPlantSprite(')).toBeGreaterThan(freed);
+  });
+});
