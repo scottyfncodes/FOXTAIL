@@ -5,10 +5,8 @@ import { daylightFactor, isNight } from '../engine/Clock';
 import {
   FRONT_DOOR,
   GREENHOUSE_DOORS,
-  greenhouseDoorAtInside,
   HOUSE_BACK_EXIT,
   IMPLIED_DOORWAYS,
-  INTERIOR_H,
   INTERIOR_W,
   LIVING_WINDOWS,
   PARTITION_DOOR_YS,
@@ -20,6 +18,7 @@ import { SCOTT_APPEARANCE, ELLEN_APPEARANCE } from '../data/character';
 import { hasKeepsake } from '../data/keepsakes';
 import { drawKeepsakeFrames, drawGeodeOnShelf, drawLostGolfBall, drawGolfBallRail } from './KeepsakeArt';
 import { golfBallTotals } from '../systems/golfBalls';
+import type { RoomArt } from './RoomArt';
 
 // The inside of the house: the greenhouse's plank floor and glass walls on
 // the west, and on the east the living room — warmer floor, papered walls,
@@ -43,85 +42,11 @@ function mix(a: string, b: string, t: number): string {
   return `rgb(${r},${g},${bl})`;
 }
 
-/** Floors and walls for the whole interior. */
-export function drawInteriorShell(ctx: Ctx, camera: Camera, state: GameState, now: number) {
+/** The rooms, the garden past them, and everything fixed to their walls. */
+export function drawInteriorShell(ctx: Ctx, camera: Camera, state: GameState, now: number, room: RoomArt, dpr: number) {
   const tile = TILE_SIZE * camera.zoom;
-  const size = Math.ceil(tile) + 1;
   const day = daylightFactor(state.clock.totalMinutes);
-  const seams = new Path2D();
-  const grain = new Path2D();
-  const bounds = {
-    x0: Math.max(0, Math.floor((camera.x - camera.viewW / 2 / camera.zoom) / TILE_SIZE) - 1),
-    x1: Math.min(INTERIOR_W - 1, Math.ceil((camera.x + camera.viewW / 2 / camera.zoom) / TILE_SIZE) + 1),
-    y0: 0,
-    y1: INTERIOR_H - 1,
-  };
-  for (let y = bounds.y0; y <= bounds.y1; y++) {
-    const stagger = (y * 2) % 3;
-    for (let x = bounds.x0; x <= bounds.x1; x++) {
-      const sc = camera.worldToScreen(x * TILE_SIZE, y * TILE_SIZE);
-      const sx = Math.floor(sc.x);
-      const sy = Math.floor(sc.y);
-      const living = x > PARTITION_X;
-      const border = x === 0 || y === 0 || x === INTERIOR_W - 1 || y === INTERIOR_H - 1;
-      const partition = x === PARTITION_X && !PARTITION_DOOR_YS.includes(y);
-      const exit = !!greenhouseDoorAtInside(x, y) || (x === FRONT_DOOR.x && y === INTERIOR_H - 1);
-      if ((border || partition) && !exit) {
-        if (living || partition) drawWallTile(ctx, sx, sy, size, tile, x, y, partition);
-        else drawGlassTile(ctx, sx, sy, size, tile, x, y, day, now);
-        continue;
-      }
-      if (living || x === PARTITION_X) {
-        // Warm oak, narrower boards, laid the other way.
-        const board = Math.floor((y * 3 + (x % 2 ? 1 : 0)) / 2);
-        ctx.fillStyle = mix('#9a7650', '#8a6844', hash2(board * 3.3, x * 1.7));
-        ctx.fillRect(sx, sy, size, size);
-        seams.moveTo(sx, sy);
-        seams.lineTo(sx, sy + tile);
-        if ((x + y) % 2 === 0) {
-          seams.moveTo(sx, sy + tile * 0.5);
-          seams.lineTo(sx + tile, sy + tile * 0.5);
-        }
-      } else {
-        const plank = Math.floor((x + stagger) / 3);
-        ctx.fillStyle = mix('#6e5238', '#5f4630', hash2(plank * 7.1, y * 3.3));
-        ctx.fillRect(sx, sy, size, size);
-        seams.moveTo(sx, sy);
-        seams.lineTo(sx + tile, sy);
-        if ((x + stagger) % 3 === 0) {
-          seams.moveTo(sx, sy);
-          seams.lineTo(sx, sy + tile);
-        }
-        const gy = sy + tile * (0.3 + 0.4 * hash2(x * 1.9, y * 2.7));
-        grain.moveTo(sx + tile * 0.1, gy);
-        grain.lineTo(sx + tile * 0.9, gy + tile * 0.02);
-      }
-    }
-  }
-  ctx.lineWidth = Math.max(1, tile * 0.02);
-  ctx.strokeStyle = 'rgba(40,26,14,0.5)';
-  ctx.stroke(seams);
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = 'rgba(40,26,14,0.18)';
-  ctx.stroke(grain);
-
-  // Sunlight through the glass falls across the greenhouse floor.
-  if (day > 0.05) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = `rgba(255,236,190,${0.05 * day})`;
-    for (let i = 0; i < 4; i++) {
-      const a = camera.worldToScreen((2 + i * 4) * TILE_SIZE, 1 * TILE_SIZE);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(a.x + tile * 1.6, a.y);
-      ctx.lineTo(a.x + tile * 3.4, a.y + tile * 9);
-      ctx.lineTo(a.x + tile * 1.8, a.y + tile * 9);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
-  }
+  room.draw(ctx, camera, dpr, day);
 
   // The doorway between the rooms: a painted frame and a threshold strip.
   const d0 = camera.worldToScreen(PARTITION_X * TILE_SIZE, PARTITION_DOOR_YS[0] * TILE_SIZE);
@@ -145,11 +70,7 @@ export function drawInteriorShell(ctx: Ctx, camera: Camera, state: GameState, no
   // Every glass door out to the garden: garden, back and side.
   for (const d of GREENHOUSE_DOORS) {
     const g = camera.worldToScreen(d.inside.x * TILE_SIZE, d.inside.y * TILE_SIZE);
-    ctx.fillStyle = day > 0.3 ? 'rgba(170,215,160,0.55)' : 'rgba(60,90,90,0.6)';
-    ctx.fillRect(g.x, g.y, tile, tile);
-    ctx.fillStyle = 'rgba(150,200,255,0.25)';
-    if (d.wall === 'west') ctx.fillRect(g.x, g.y - tile * 0.3, tile, tile * 1.6);
-    else ctx.fillRect(g.x - tile * 0.3, g.y, tile * 1.6, tile);
+    drawGardenDoor(ctx, g.x, g.y, tile, d.wall === 'west', day);
   }
   // The back door, in the north wall: painted like the front door, with a pane of the outside in it.
   const bd = camera.worldToScreen(HOUSE_BACK_EXIT.x * TILE_SIZE, HOUSE_BACK_EXIT.y * TILE_SIZE);
@@ -170,6 +91,8 @@ export function drawInteriorShell(ctx: Ctx, camera: Camera, state: GameState, no
   ctx.arc(bd.x + tile * 0.78, bd.y + tile * 0.6, tile * 0.04, 0, Math.PI * 2);
   ctx.fill();
   const f = camera.worldToScreen(FRONT_DOOR.x * TILE_SIZE, FRONT_DOOR.y * TILE_SIZE);
+  ctx.fillStyle = '#efe6d2';
+  ctx.fillRect(f.x, f.y, tile, tile);
   ctx.fillStyle = '#3f5a4c';
   ctx.fillRect(f.x + tile * 0.08, f.y + tile * 0.05, tile * 0.84, tile * 0.9);
   ctx.fillStyle = day > 0.3 ? 'rgba(255,240,200,0.55)' : 'rgba(120,140,170,0.4)';
@@ -180,56 +103,31 @@ export function drawInteriorShell(ctx: Ctx, camera: Camera, state: GameState, no
   ctx.fill();
 }
 
-function drawGlassTile(ctx: Ctx, sx: number, sy: number, size: number, tile: number, x: number, y: number, day: number, now: number) {
-  // The glass walls look out onto the garden: dim green shapes beyond them.
-  ctx.fillStyle = mix('#2e4a3c', '#6d9a78', day * 0.6);
-  ctx.fillRect(sx, sy, size, size);
-  const sway = Math.sin(now * 0.0008 + x * 0.7 + y) * tile * 0.04;
-  for (let i = 0; i < 3; i++) {
-    const h = hash2(x * 3 + i, y * 5);
-    ctx.fillStyle = `rgba(${40 + day * 40},${80 + day * 60},${50 + day * 30},0.55)`;
-    ctx.beginPath();
-    ctx.arc(sx + tile * (0.2 + h * 0.6) + sway, sy + tile * (0.3 + hash2(y, x + i) * 0.5), tile * (0.18 + h * 0.18), 0, Math.PI * 2);
-    ctx.fill();
+/** A glazed door in the glasshouse wall: painted frame, four panes, the garden beyond. */
+function drawGardenDoor(ctx: Ctx, x: number, y: number, tile: number, sideways: boolean, day: number) {
+  ctx.fillStyle = '#e9ebde';
+  ctx.fillRect(x, y, tile, tile);
+  ctx.fillStyle = '#3f6a58';
+  ctx.fillRect(x + tile * 0.08, y + tile * 0.08, tile * 0.84, tile * 0.84);
+  ctx.fillStyle = mix('#24405a', '#bfe0c4', day);
+  const cols = sideways ? 1 : 2;
+  const rows = sideways ? 2 : 1;
+  const w = 0.68 / cols;
+  const h = 0.68 / rows;
+  for (let c = 0; c < cols; c++) {
+    for (let r = 0; r < rows; r++) ctx.fillRect(x + tile * (0.16 + c * w + 0.02), y + tile * (0.16 + r * h + 0.02), tile * (w - 0.04), tile * (h - 0.04));
   }
-  ctx.fillStyle = `rgba(220,240,235,${0.12 + day * 0.1})`;
-  ctx.fillRect(sx, sy, size, size);
-  ctx.strokeStyle = '#2c3d33';
-  ctx.lineWidth = Math.max(1, tile * 0.05);
-  ctx.strokeRect(sx + 0.5, sy + 0.5, tile, tile);
-  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
-  ctx.lineWidth = 1;
+  ctx.fillStyle = `rgba(255,255,246,${0.12 + day * 0.24})`;
   ctx.beginPath();
-  ctx.moveTo(sx + tile * 0.15, sy + tile * 0.8);
-  ctx.lineTo(sx + tile * 0.55, sy + tile * 0.2);
-  ctx.stroke();
-}
-
-function drawWallTile(ctx: Ctx, sx: number, sy: number, size: number, tile: number, x: number, y: number, partition: boolean) {
-  if (partition) {
-    // The old east glass of the greenhouse, now a wall of the house: glass above a painted timber base.
-    ctx.fillStyle = '#e6dcc6';
-    ctx.fillRect(sx, sy, size, size);
-    ctx.fillStyle = 'rgba(170,200,190,0.55)';
-    ctx.fillRect(sx + tile * 0.12, sy + tile * 0.08, tile * 0.76, tile * 0.5);
-    ctx.fillStyle = '#b09068';
-    ctx.fillRect(sx, sy + tile * 0.62, size, tile * 0.38);
-    ctx.strokeStyle = 'rgba(60,40,20,0.35)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(sx + 0.5, sy + 0.5, tile, tile);
-    return;
-  }
-  // Papered walls: soft sage with a fine stripe, and a skirting board.
-  ctx.fillStyle = '#9fae94';
-  ctx.fillRect(sx, sy, size, size);
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  for (let i = 0; i < 4; i++) ctx.fillRect(sx + tile * (0.1 + i * 0.25), sy, tile * 0.05, size);
-  ctx.fillStyle = 'rgba(80,60,40,0.2)';
-  ctx.fillRect(sx, sy + tile * 0.1 * hash2(x, y), size, 1);
-  ctx.fillStyle = '#efe6d2';
-  if (y === 0) ctx.fillRect(sx, sy + tile * 0.84, size, tile * 0.16);
-  else if (x === INTERIOR_W - 1) ctx.fillRect(sx, sy, tile * 0.16, size);
-  else if (y === INTERIOR_H - 1) ctx.fillRect(sx, sy, size, tile * 0.12);
+  ctx.moveTo(x + tile * 0.3, y + tile * 0.18);
+  ctx.lineTo(x + tile * 0.44, y + tile * 0.18);
+  ctx.lineTo(x + tile * 0.32, y + tile * 0.82);
+  ctx.lineTo(x + tile * 0.18, y + tile * 0.82);
+  ctx.fill();
+  ctx.fillStyle = '#d8b24a';
+  ctx.beginPath();
+  ctx.arc(x + tile * (sideways ? 0.5 : 0.86), y + tile * (sideways ? 0.86 : 0.54), tile * 0.035, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 function drawWindow(ctx: Ctx, camera: Camera, w: (typeof LIVING_WINDOWS)[number], day: number, now: number) {
@@ -251,17 +149,6 @@ function drawWindow(ctx: Ctx, camera: Camera, w: (typeof LIVING_WINDOWS)[number]
     ctx.moveTo(a.x + (w.span * tile) / 2, a.y);
     ctx.lineTo(a.x + (w.span * tile) / 2, a.y + tile * 0.7);
     ctx.stroke();
-    // Light falling in onto the floor.
-    if (day > 0.1) {
-      ctx.fillStyle = `rgba(255,236,190,${0.08 * day})`;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y + tile * 0.9);
-      ctx.lineTo(a.x + w.span * tile, a.y + tile * 0.9);
-      ctx.lineTo(a.x + w.span * tile + tile * 0.8, a.y + tile * 3);
-      ctx.lineTo(a.x + tile * 0.6, a.y + tile * 3);
-      ctx.closePath();
-      ctx.fill();
-    }
   } else {
     const a = camera.worldToScreen((INTERIOR_W - 1 + 0.1) * TILE_SIZE, w.y * TILE_SIZE);
     ctx.fillStyle = sky;

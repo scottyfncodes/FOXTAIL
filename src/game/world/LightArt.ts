@@ -92,10 +92,10 @@ export class ClassicLight {
     }
     // One pass over the screen. Multiplying only darkens and tints, which is all this layer does
     // (its night and its shade are near-black, where multiplying and laying over agree), and it
-    // is what warms the low sun; in the dark with no sun left a plain lay-over does as well.
+    // is what warms the low sun and keeps the greens green by moonlight.
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (l.gold > 0.02) ctx.globalCompositeOperation = 'multiply';
+    ctx.globalCompositeOperation = 'multiply';
     ctx.drawImage(this.canvas, 0, 0);
     ctx.restore();
   }
@@ -104,7 +104,8 @@ export class ClassicLight {
 function paintLight(g: CanvasRenderingContext2D, cw: number, ch: number, l: LightLevels, fx: number, fy: number) {
   g.clearRect(0, 0, cw, ch);
   if (l.wash > 0.01) {
-    g.fillStyle = `rgba(8,16,30,${l.wash})`;
+    // Moonlight: blue laid on by multiplying, so colours cool and deepen instead of greying over.
+    g.fillStyle = `rgba(40,70,140,${l.wash * 1.6})`;
     g.fillRect(0, 0, cw, ch);
   }
   if (l.gold > 0.02) {
@@ -135,3 +136,72 @@ function paintLight(g: CanvasRenderingContext2D, cw: number, ch: number, l: Ligh
 export function lightVisible(l: LightLevels): boolean {
   return l.darkness > 0.01 || l.gold > 0.01;
 }
+
+/**
+ * Fair-weather clouds crossing the sun: broad, soft shadows sliding over
+ * the valley by day. One small picture, tiled and stretched, so it costs
+ * a couple of blits.
+ */
+export class CloudShadows {
+  private canvas: HTMLCanvasElement | null = null;
+
+  private picture(): HTMLCanvasElement | null {
+    if (this.canvas) return this.canvas;
+    if (typeof document === 'undefined') return null;
+    const c = document.createElement('canvas');
+    c.width = CLOUD.w;
+    c.height = CLOUD.h;
+    const g = c.getContext('2d');
+    if (!g) return null;
+    // A huddle of soft rounds.
+    for (const [dx, dy, r] of [
+      [-26, 4, 24],
+      [-6, -8, 30],
+      [20, 0, 27],
+      [38, 8, 18],
+      [4, 12, 26],
+    ]) {
+      const x = CLOUD.w / 2 - 3 + dx;
+      const y = CLOUD.h / 2 + dy;
+      const f = g.createRadialGradient(x, y, 0, x, y, r);
+      f.addColorStop(0, 'rgba(10,30,44,0.5)');
+      f.addColorStop(0.6, 'rgba(10,30,44,0.26)');
+      f.addColorStop(1, 'rgba(10,30,44,0)');
+      g.fillStyle = f;
+      g.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    this.canvas = c;
+    return c;
+  }
+
+  /** `strength` 0–1: full in open sun, nothing at night or under a grey sky. */
+  draw(ctx: CanvasRenderingContext2D, camera: Camera, now: number, strength: number) {
+    if (strength < 0.05) return;
+    const c = this.picture();
+    if (!c) return;
+    const span = 30 * 32 * camera.zoom;
+    const mod = (v: number) => ((v % span) + span) % span;
+    const origin = camera.worldToScreen(now * 0.011, now * 0.004);
+    const was = ctx.globalAlpha;
+    ctx.globalAlpha = 0.42 * strength;
+    // Only the clouds themselves are laid down, never the clear sky between them.
+    for (const [u, v, size] of CLOUDS) {
+      const w = (CLOUD.w / 192) * span * size;
+      const h = (CLOUD.h / 192) * span * size;
+      for (let x = mod(origin.x + u * span) - span; x < camera.viewW; x += span) {
+        for (let y = mod(origin.y + v * span) - span; y < camera.viewH; y += span) {
+          if (x + w > 0 && y + h > 0) ctx.drawImage(c, x, y, w, h);
+        }
+      }
+    }
+    ctx.globalAlpha = was;
+  }
+}
+
+/** One cloud's picture, in its own pixels. */
+const CLOUD = { w: 116, h: 80 };
+/** The clouds in each stretch of sky: where they sit in it, and their size. */
+const CLOUDS = [
+  [0, 0.1, 1],
+  [0.52, 0.6, 0.72],
+] as const;

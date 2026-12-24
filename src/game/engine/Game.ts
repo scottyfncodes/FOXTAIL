@@ -481,6 +481,7 @@ export class Game {
     document.addEventListener('visibilitychange', this.pauseWhenHidden);
     window.addEventListener('pagehide', this.saveNow);
     this.handleResize();
+    this.renderer.warmUp(this.camera);
   }
 
   // Mobile browsers often kill a backgrounded tab without warning, so don't

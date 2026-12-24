@@ -24,7 +24,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
+        globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest,woff2}'],
         // Soundtrack recordings aren't precached (no giant download on first
         // visit); each is cached the first time it plays, so it works offline after.
         runtimeCaching: [

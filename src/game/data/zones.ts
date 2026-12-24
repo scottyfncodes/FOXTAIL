@@ -24,7 +24,7 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
     blurb: 'Open grass, warm light, the hum of bees.',
     ambient: 'wind through grass, bees, distant birdsong',
     tint: '#3c5a3a',
-    groundColors: ['#5f8a4c', '#6c9756', '#527940'],
+    groundColors: ['#64904a', '#7ca554', '#4c7a42'],
   },
   woodland: {
     id: 'woodland',
@@ -32,7 +32,7 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
     blurb: 'Dappled shade beneath old trees.',
     ambient: 'rustling canopy, woodpeckers, creaking branches',
     tint: '#233c2e',
-    groundColors: ['#3f5a3a', '#375234', '#2f4a2e'],
+    groundColors: ['#46653a', '#58743e', '#33502f'],
   },
   creek: {
     id: 'creek',
@@ -40,7 +40,7 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
     blurb: 'Cold, moving water over smooth stone.',
     ambient: 'running water, dragonfly wings, frogs',
     tint: '#254a4d',
-    groundColors: ['#3f6b6e', '#4a7a7a', '#356060'],
+    groundColors: ['#5b7040', '#6b7f48', '#4b6139'],
   },
   dampForest: {
     id: 'dampForest',
@@ -48,7 +48,7 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
     blurb: 'Thick moss and heavy air. Things grow strangely here.',
     ambient: 'dripping water, muffled silence, distant owls',
     tint: '#1c3330',
-    groundColors: ['#2e4a3c', '#294435', '#233a2e'],
+    groundColors: ['#2f5040', '#3b5d45', '#234035'],
   },
   rockyClearing: {
     id: 'rockyClearing',
@@ -56,7 +56,7 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
     blurb: 'Sun-baked stone and thin, hardy soil.',
     ambient: 'wind over stone, cicadas, lizards skittering',
     tint: '#4a4230',
-    groundColors: ['#8a7a5c', '#7c6c4e', '#94825f'],
+    groundColors: ['#9a8762', '#ae9a70', '#867350'],
   },
   overgrownClearing: {
     id: 'overgrownClearing',
@@ -64,7 +64,7 @@ export const ZONES: Record<ZoneId, ZoneDef> = {
     blurb: 'Something outcompeted everything else here.',
     ambient: 'buzzing insects, rustling brambles',
     tint: '#3a3f22',
-    groundColors: ['#5c6a34', '#4f5c2c', '#66742f'],
+    groundColors: ['#66793a', '#7b8a40', '#505f2f'],
   },
 };
 
