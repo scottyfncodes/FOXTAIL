@@ -1,12 +1,9 @@
 import type { Camera } from '../engine/Camera';
 import type { FoxState, GardenBed, GardenClearing, GardenPath, GameState, OwnedPlant } from '../state';
 import type { Rarity } from '../types';
-import { TILE_SIZE, HOUSE_FOOTPRINT, HOUSE_DOOR, HOUSE_BACK_DOOR, zoneAt } from '../data/worldMap';
-import { isNight } from '../engine/Clock';
+import { TILE_SIZE, zoneAt } from '../data/worldMap';
 import { encroachment, pathPairs, bedCost, matureRadius, currentRadius, type ClearingPreview, type ClearingSpec, type PathPreview, type PlantingCheck } from '../systems/landscape';
 import { findCuriosity } from '../data/curiosities';
-import { FLAGSTONE } from '../data/decor';
-import { drawFlagstone } from './GardenArt';
 
 // Drawing for the shaped landscape: the house, garden beds, carved paths,
 // the previews shown while the player is making them, and the fox and
@@ -29,138 +26,6 @@ const RARITY_GLOW: Record<Rarity, string> = {
   unheardOf: '#a8f0ff',
   mythic: '#e9ffd2',
 };
-
-// ---------------------------------------------------------------- the house
-
-/** The house the greenhouse is attached to: warm clapboard, a shingled roof, lit windows at night. */
-export function drawHouseExterior(ctx: Ctx, camera: Camera, gameMinutes: number) {
-  const tile = TILE_SIZE * camera.zoom;
-  const f = HOUSE_FOOTPRINT;
-  const tl = camera.worldToScreen(f.x * TILE_SIZE, f.y * TILE_SIZE);
-  const w = f.w * tile;
-  const h = f.h * tile;
-  const night = isNight(gameMinutes);
-  const wallTop = tl.y + h * 0.58;
-  // Shadow on the grass.
-  ctx.fillStyle = 'rgba(0,0,0,0.18)';
-  ctx.fillRect(tl.x + tile * 0.15, tl.y + h - tile * 0.05, w, tile * 0.22);
-  // Front wall (clapboard).
-  ctx.fillStyle = '#e4d6bb';
-  ctx.fillRect(tl.x, wallTop, w, h - (wallTop - tl.y));
-  ctx.strokeStyle = 'rgba(120,96,64,0.28)';
-  ctx.lineWidth = 1;
-  for (let yy = wallTop + tile * 0.16; yy < tl.y + h; yy += tile * 0.16) {
-    ctx.beginPath();
-    ctx.moveTo(tl.x, yy);
-    ctx.lineTo(tl.x + w, yy);
-    ctx.stroke();
-  }
-  // Roof: dark shingles, ridge along the top, slight overhang.
-  const roofGrad = ctx.createLinearGradient(0, tl.y, 0, wallTop);
-  roofGrad.addColorStop(0, night ? '#3b3430' : '#5a4a42');
-  roofGrad.addColorStop(1, night ? '#2a2420' : '#44372f');
-  ctx.fillStyle = roofGrad;
-  ctx.beginPath();
-  ctx.moveTo(tl.x - tile * 0.15, wallTop + tile * 0.08);
-  ctx.lineTo(tl.x - tile * 0.05, tl.y + tile * 0.1);
-  ctx.lineTo(tl.x + w + tile * 0.05, tl.y + tile * 0.1);
-  ctx.lineTo(tl.x + w + tile * 0.15, wallTop + tile * 0.08);
-  ctx.closePath();
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(20,14,10,0.35)';
-  for (let yy = tl.y + tile * 0.4; yy < wallTop; yy += tile * 0.28) {
-    ctx.beginPath();
-    ctx.moveTo(tl.x - tile * 0.08, yy);
-    ctx.lineTo(tl.x + w + tile * 0.08, yy);
-    ctx.stroke();
-  }
-  ctx.fillStyle = 'rgba(255,255,255,0.08)';
-  ctx.fillRect(tl.x - tile * 0.05, tl.y + tile * 0.1, w + tile * 0.1, tile * 0.12);
-  // Chimney, with a thread of smoke in the evening.
-  const chx = tl.x + w * 0.75;
-  ctx.fillStyle = '#8a5a44';
-  ctx.fillRect(chx, tl.y - tile * 0.35, tile * 0.45, tile * 0.8);
-  ctx.fillStyle = '#6b4434';
-  ctx.fillRect(chx - tile * 0.04, tl.y - tile * 0.4, tile * 0.53, tile * 0.1);
-  if (night || gameMinutes % 1440 > 17 * 60) {
-    const t = performance.now() * 0.0004;
-    for (let i = 0; i < 4; i++) {
-      const k = (t + i * 0.25) % 1;
-      ctx.fillStyle = `rgba(220,220,220,${0.22 * (1 - k)})`;
-      ctx.beginPath();
-      ctx.arc(chx + tile * 0.22 + Math.sin(k * 6 + i) * tile * 0.15, tl.y - tile * 0.45 - k * tile * 1.2, tile * (0.1 + k * 0.18), 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  // Windows either side of the door: warm light after dark.
-  const door = camera.worldToScreen(HOUSE_DOOR.x * TILE_SIZE, HOUSE_DOOR.y * TILE_SIZE);
-  for (const wx of [tl.x + tile * 0.55, tl.x + w - tile * 1.35]) {
-    ctx.fillStyle = night ? '#ffcf7a' : '#9fb8c0';
-    ctx.fillRect(wx, wallTop + tile * 0.55, tile * 0.8, tile * 0.7);
-    if (night) {
-      const g = ctx.createRadialGradient(wx + tile * 0.4, wallTop + tile * 0.9, 0, wx + tile * 0.4, wallTop + tile * 0.9, tile * 1.6);
-      g.addColorStop(0, 'rgba(255,200,120,0.35)');
-      g.addColorStop(1, 'rgba(255,200,120,0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(wx - tile, wallTop - tile * 0.4, tile * 2.8, tile * 3);
-    } else {
-      ctx.fillStyle = 'rgba(255,255,255,0.35)';
-      ctx.fillRect(wx + tile * 0.06, wallTop + tile * 0.6, tile * 0.18, tile * 0.3);
-    }
-    ctx.strokeStyle = '#f4ecdc';
-    ctx.lineWidth = Math.max(1, tile * 0.05);
-    ctx.strokeRect(wx, wallTop + tile * 0.55, tile * 0.8, tile * 0.7);
-    ctx.beginPath();
-    ctx.moveTo(wx + tile * 0.4, wallTop + tile * 0.55);
-    ctx.lineTo(wx + tile * 0.4, wallTop + tile * 1.25);
-    ctx.stroke();
-    // A window box of something green.
-    ctx.fillStyle = '#7a5636';
-    ctx.fillRect(wx - tile * 0.05, wallTop + tile * 1.27, tile * 0.9, tile * 0.12);
-    ctx.fillStyle = '#4f8a44';
-    for (let i = 0; i < 5; i++) {
-      ctx.beginPath();
-      ctx.arc(wx + tile * (0.08 + i * 0.18), wallTop + tile * 1.24, tile * 0.08, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  // The back door, in the far wall: seen over the roof, like the greenhouse's.
-  const back = camera.worldToScreen(HOUSE_BACK_DOOR.x * TILE_SIZE, HOUSE_BACK_DOOR.y * TILE_SIZE);
-  ctx.fillStyle = '#3f5a4c';
-  ctx.fillRect(back.x + tile * 0.08, back.y + tile * 0.82, tile * 0.84, tile * 0.42);
-  ctx.fillStyle = night ? 'rgba(255,214,140,0.7)' : 'rgba(255,230,170,0.5)';
-  ctx.fillRect(back.x + tile * 0.3, back.y + tile * 0.88, tile * 0.4, tile * 0.16);
-  ctx.fillStyle = '#d8b24a';
-  ctx.beginPath();
-  ctx.arc(back.x + tile * 0.8, back.y + tile * 1.1, tile * 0.035, 0, Math.PI * 2);
-  ctx.fill();
-  // Front door with a porch light and a step.
-  ctx.fillStyle = '#8a8274';
-  ctx.fillRect(door.x - tile * 0.15, door.y - tile * 0.02, tile * 1.3, tile * 0.16);
-  ctx.fillStyle = '#3f5a4c';
-  ctx.fillRect(door.x + tile * 0.12, door.y - tile * 1.1, tile * 0.76, tile * 1.08);
-  ctx.fillStyle = 'rgba(255,230,170,0.5)';
-  ctx.fillRect(door.x + tile * 0.3, door.y - tile * 0.98, tile * 0.4, tile * 0.28);
-  ctx.fillStyle = '#d8b24a';
-  ctx.beginPath();
-  ctx.arc(door.x + tile * 0.76, door.y - tile * 0.5, tile * 0.04, 0, Math.PI * 2);
-  ctx.fill();
-  if (night) {
-    const g = ctx.createRadialGradient(door.x + tile * 0.5, door.y - tile * 1.2, 0, door.x + tile * 0.5, door.y - tile * 0.6, tile * 2);
-    g.addColorStop(0, 'rgba(255,214,140,0.45)');
-    g.addColorStop(1, 'rgba(255,214,140,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(door.x - tile * 1.5, door.y - tile * 2.5, tile * 4, tile * 4);
-  }
-  ctx.fillStyle = night ? '#ffe2a0' : '#c9b89a';
-  ctx.fillRect(door.x + tile * 0.44, door.y - tile * 1.3, tile * 0.12, tile * 0.14);
-  // Flagstones down from the step.
-  // These are the pattern the shop's stepping stones are cut to (data/decor.ts FLAGSTONE).
-  for (let i = 0; i < 3; i++) {
-    const s = camera.worldToScreen((HOUSE_DOOR.x + 0.5 + FLAGSTONE.stagger[i % 2]) * TILE_SIZE, (HOUSE_DOOR.y + 0.55 + i * FLAGSTONE.spacing) * TILE_SIZE);
-    drawFlagstone(ctx, s.x, s.y, tile, i);
-  }
-}
 
 // ---------------------------------------------------------------- beds
 
@@ -642,16 +507,34 @@ export function drawFlourish(ctx: Ctx, camera: Camera, f: { x: number; y: number
   ctx.beginPath();
   ctx.ellipse(s.x, s.y, r, r * 0.55, 0, 0, Math.PI * 2);
   ctx.stroke();
-  const motes = big ? 14 : 7;
-  ctx.fillStyle = color;
-  for (let i = 0; i < motes; i++) {
-    const a = (i / motes) * Math.PI * 2 + hash2(i, f.start) * 0.6;
-    const rr = tile * (0.3 + t * (big ? 1.2 : 0.8) * (0.6 + hash2(i * 3, f.x) * 0.6));
-    const x = s.x + Math.cos(a) * rr;
-    const y = s.y + Math.sin(a) * rr * 0.55 - t * tile * (0.8 + hash2(f.y, i) * 0.8);
-    ctx.globalAlpha = (1 - t) * 0.9;
+  // A bloom of light at the root of it, gone almost at once.
+  const flash = Math.max(0, 1 - t * 4);
+  if (flash > 0) {
+    const fr = tile * (big ? 1.5 : 1);
+    const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, fr);
+    g.addColorStop(0, 'rgba(255,244,206,0.7)');
+    g.addColorStop(1, 'rgba(255,244,206,0)');
+    ctx.globalAlpha = flash;
+    ctx.fillStyle = g;
+    ctx.fillRect(s.x - fr, s.y - fr, fr * 2, fr * 2);
+  }
+  // Leaves thrown up by it, turning over as they come down; some carry the plant's own light.
+  const out = 1 - Math.pow(1 - t, 3);
+  const leaves = big ? 18 : 10;
+  for (let i = 0; i < leaves; i++) {
+    const a = (i / leaves) * Math.PI * 2 + hash2(i, f.start) * 0.6;
+    const rr = tile * out * (big ? 1.7 : 1.15) * (0.45 + hash2(i * 3, f.x) * 0.6);
+    const up = tile * (big ? 1.5 : 1.1) * (0.6 + hash2(f.y, i) * 0.6);
+    const x = s.x + Math.cos(a) * rr + Math.sin(t * 7 + i) * tile * 0.07;
+    const y = s.y + Math.sin(a) * rr * 0.45 - up * 4 * t * (1 - t) * (1 - t * 0.35);
+    const lit = i % 3 === 0;
+    ctx.globalCompositeOperation = lit ? 'lighter' : 'source-over';
+    ctx.globalAlpha = Math.min(1, (1 - t) * 1.8) * (lit ? 0.9 : 1);
+    ctx.fillStyle = lit ? color : i % 3 === 1 ? '#7fb04a' : '#4e8a3c';
+    const l = tile * (lit ? 0.045 : 0.1) * (1 - t * 0.35);
     ctx.beginPath();
-    ctx.arc(x, y, tile * 0.04 * (1 - t * 0.5), 0, Math.PI * 2);
+    if (lit) ctx.arc(x, y, l, 0, Math.PI * 2);
+    else ctx.ellipse(x, y, l, l * (0.16 + 0.34 * Math.abs(Math.sin(t * 9 + i * 1.3))), a + t * 5 * (i % 2 ? 1 : -1), 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();

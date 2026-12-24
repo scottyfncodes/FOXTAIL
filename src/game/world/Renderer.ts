@@ -1,18 +1,18 @@
 import { normalRot, type TurnMode } from '../data/turn';
 import { furnitureTurn } from '../data/furniture';
-import { decorTurn } from '../data/decor';
+import { decorTurn, FLAGSTONE } from '../data/decor';
 import { Camera } from '../engine/Camera';
 import type { GameState, ScoutState, ScottState, CatState, Facing, OwnedPlant, PlacedDecor, GardenBed } from '../state';
 import type { Obstacle } from './Obstacles';
 import type { DiscoverySpot, ZoneId } from '../types';
-import { TILE_SIZE, GRID_W, GREENHOUSE_FOOTPRINT, GREENHOUSE_DOOR, zoneAt, isWater, type Rect } from '../data/worldMap';
+import { TILE_SIZE, GRID_W, BRIDGES, GREENHOUSE_FOOTPRINT, GREENHOUSE_DOOR, HOUSE_FOOTPRINT, HOUSE_DOOR, rectContains, zoneAt, isWater, type Rect } from '../data/worldMap';
 import { ZONES } from '../data/zones';
 import { GREENHOUSE_GRID_W, GREENHOUSE_GRID_H, GREENHOUSE_EXIT, NURSERY_BEDS, STORAGE_CRATES, type DisplaySlot } from '../data/stations';
 import { displaySlots, climbsTrellis, trailsUpTrellis } from '../systems/furniture';
 import { nextPondSize } from '../systems/decor';
 import { scottHasJoint } from '../systems/scott';
 import { koiInPond, pondKoiAt, pondSize, riverKoi } from '../systems/koi';
-import { drawKoi, drawMarketSign, drawSteppingStonePiece } from './GardenArt';
+import { drawFlagstone, drawKoi, drawMarketSign, drawSteppingStonePiece } from './GardenArt';
 import { POND_DEFAULT } from '../data/shop';
 import { occupantOf, occupantsByPlace, isRarerThanStandard } from '../systems/propagation';
 import { STALL_ID, stallRect, yardFootprint, type YardPiece } from '../systems/yard';
@@ -36,7 +36,6 @@ import type { ToolMode } from '../engine/Tools';
 import type { WorldFlourish } from '../engine/Game';
 import type { PlacedFurniture } from '../state';
 import {
-  drawHouseExterior,
   drawGardenBed,
   drawGardenClearing,
   drawGardenPath,
@@ -101,7 +100,12 @@ import {
   DISTANT_LIGHTS,
   distantLightLevel,
 } from './OctoberArt';
-import { ClassicLight } from './LightArt';
+import { ClassicLight, CloudShadows } from './LightArt';
+import { SceneryBank, SCENERY_VARIANTS, castShadow, sunAt, type Sun } from './SceneryArt';
+import { paintCreekBed, paintBankStones, paintBridgeDecks, drawBridgeRail, drawCreekSurface, drawCreekMoonlight } from './CreekArt';
+import { lookZoneAt, relief, paintGroundFeatures, paintTroddenGround, paintContactShade } from './GroundArt';
+import { HomeExterior } from './HomeExteriorArt';
+import { RoomArt } from './RoomArt';
 
 /** Everything the scene needs beyond the game state: what the player is doing with their hands, and passing effects. */
 export interface SceneExtras {
@@ -388,17 +392,14 @@ function sampleGradient(stops: RGB[], t: number): RGB {
   return mixRgb(stops[i], stops[i + 1], pos - i);
 }
 
-type GroundDetail = 'grass' | 'litter' | 'moss' | 'pebbles';
+type GroundDetail = 'litter' | 'moss' | 'pebbles';
 const GROUND_DETAIL: Partial<Record<ZoneId, GroundDetail>> = {
-  meadow: 'grass',
-  overgrownClearing: 'grass',
   woodland: 'litter',
   dampForest: 'moss',
   rockyClearing: 'pebbles',
   creek: 'pebbles',
 };
 const BLOB_COLORS: Record<GroundDetail, string> = {
-  grass: 'rgba(0,0,0,0)',
   litter: 'rgba(122,88,48,0.24)',
   moss: 'rgba(150,196,120,0.16)',
   pebbles: 'rgba(58,52,42,0.26)',
@@ -417,7 +418,6 @@ function fixtureRect(f: PlacedFurniture): LivingFixture {
 }
 
 type TileBounds = { minX: number; maxX: number; minY: number; maxY: number };
-type GroundWater = { tx: number; ty: number; sx: number; sy: number };
 interface GroundCache {
   canvas: HTMLCanvasElement;
   /** Zoom, view size, pixel ratio and look it was painted for. */
@@ -430,8 +430,6 @@ interface GroundCache {
   camY: number;
   left: number;
   top: number;
-  /** Water tiles, at their screen position as painted. */
-  water: GroundWater[];
   /** The drawing state painting it left behind. */
   end: { fillStyle: string | CanvasGradient | CanvasPattern; strokeStyle: string | CanvasGradient | CanvasPattern; lineWidth: number; lineCap: CanvasLineCap; alphaReset: boolean };
 }
@@ -481,6 +479,25 @@ const PICKUP_LEAF_RARE = '#ffe28a';
 /** Time constant for weather drifting in and out, in ms. */
 const WEATHER_FADE_MS = 3500;
 
+/** How a piece of scenery is standing: see Renderer.standingLook. */
+interface Standing {
+  x: number;
+  y: number;
+  size: number;
+  full: number;
+  alpha: number;
+  variant: number;
+  flip: boolean;
+}
+
+/** Everything there is to find or walk up to outdoors, in tiles. */
+const LANDMARKS: { x: number; y: number }[] = [
+  ...DISCOVERY_SPOTS,
+  ...TOOL_PICKUPS,
+  ...MINI_GAMES.flatMap((g) => (g.where === 'ranger' ? [] : [{ x: g.where.x - 0.5, y: g.where.y }])),
+  { x: GARDEN_TEE_SPOT.x - 0.5, y: GARDEN_TEE_SPOT.y },
+];
+
 export class Renderer {
   private lastEllenX = 0;
   private lastEllenY = 0;
@@ -501,6 +518,15 @@ export class Renderer {
   private groundField: HTMLCanvasElement | null | undefined;
   /** Drawing October this frame (trees turn, and the rest). */
   private october: OctoberView | null = null;
+  /** Trees, shrubs, boulders and flowers, painted once each and blitted. */
+  private scenery = new SceneryBank();
+  private home = new HomeExterior();
+  private room = new RoomArt();
+  private clouds = new CloudShadows();
+  private sun: Sun = sunAt(12 * 60);
+  private lastSceneAt = 0;
+  /** How each piece of scenery is standing just now: eased, so nothing pops when Ellen steps behind it. */
+  private standings = new Map<Obstacle, Standing>();
   private mysteryCues: Map<string, 'star' | 'eclipse'> | null = null;
 
   /** A tile's worth of foliage in the colour of what's growing there. Four patterns per look, so it never tiles visibly. */
@@ -598,6 +624,11 @@ export class Renderer {
     this.october = oct;
     this.mysteryCues = extras.mysteryCues?.size ? extras.mysteryCues : null;
     this.drawGround(camera, bounds, now, lush);
+    this.scenery.beginFrame();
+    const sun = sunAt(state.clock.totalMinutes, Math.max(this.cloudMix, this.rainMix, 0));
+    this.sun = sun;
+    drawCreekSurface(this.ctx, camera, bounds, now, Math.max(0, this.rainMix));
+    for (const r of BRIDGES) if (inView(r.x + r.w / 2, r.y, 4)) drawBridgeRail(this.ctx, camera, r, false, sun);
     if (oct) {
       this.litter.drawWash(this.ctx, camera);
       drawPumpkinPatch(this.ctx, camera);
@@ -682,8 +713,7 @@ export class Renderer {
       if (!inView(bed.x, bed.y, bed.w + bed.h + 2)) continue;
       drawGardenBed(this.ctx, camera, bed, gm);
     }
-    this.drawGreenhouseExterior(camera, state.clock.totalMinutes, state.owned.includes('weathervane'), now);
-    drawHouseExterior(this.ctx, camera, state.clock.totalMinutes);
+    this.drawHomeOutside(camera, state, now, sun);
     if (oct) {
       const win = oct.events.find((e) => e.kind === 'window' && e.age >= 0) ?? null;
       drawOctoberHouse(this.ctx, camera, oct.darkness, now, oct.webGrowth, win);
@@ -691,10 +721,9 @@ export class Renderer {
       drawBehindTrees(this.ctx, camera, oct.events);
     }
 
-    for (const o of obstacles) {
-      if (!inView(o.x, o.y) || extras.cleared.has(`${o.x},${o.y}`)) continue;
-      this.drawObstacle(camera, o, lush ? lush.lush[o.y * GRID_W + o.x] : 0);
-    }
+    // Where the player's own plants stand: a tree in front of one keeps itself small.
+    const planted = new Set<number>();
+    const standing: { o: Obstacle; look: Standing }[] = [];
 
     // Everything that stands up off the ground is depth-sorted together, so
     // Ellen can walk behind a big monstera and in front of a small one.
@@ -705,7 +734,27 @@ export class Renderer {
       const loc = p.location;
       const lushHere = lush ? Math.min(1, lush.lush[Math.floor(loc.y) * GRID_W + Math.floor(loc.x)] / 0.9) : 0;
       if (drawnAsCarpet(p, lushHere)) continue;
+      planted.add(Math.floor(loc.y) * GRID_W + Math.floor(loc.x));
       drawables.push({ y: loc.y, draw: () => this.drawWildPlant(camera, state, p, loc.x, loc.y, now) });
+    }
+    // The standing scenery: every shadow goes down first, then each thing is sorted in with everyone else.
+    const dt = Math.min(100, Math.max(0, now - this.lastSceneAt));
+    this.lastSceneAt = now;
+    for (const o of obstacles) {
+      if (!inView(o.x, o.y, 3) || extras.cleared.has(`${o.x},${o.y}`)) continue;
+      const lushHere = lush ? lush.lush[o.y * GRID_W + o.x] : 0;
+      if (oct && (o.kind === 'tree' || o.kind === 'bush')) {
+        this.drawObstacle(camera, o, lushHere, now);
+        continue;
+      }
+      const look = this.standingLook(o, state, planted, dt);
+      standing.push({ o, look });
+      drawables.push({ y: look.y, draw: () => this.drawObstacle(camera, o, lushHere, now, look) });
+    }
+    for (const { o, look } of standing) this.drawObstacleShadow(camera, o, look, sun);
+    this.drawFigureShadows(camera, state, sun);
+    for (const r of BRIDGES) {
+      if (inView(r.x + r.w / 2, r.y + r.h, 4)) drawables.push({ y: r.y + r.h + 0.04, draw: () => drawBridgeRail(this.ctx, camera, r, true, sun) });
     }
     for (const spot of DISCOVERY_SPOTS) {
       if (!inView(spot.x, spot.y)) continue;
@@ -856,16 +905,6 @@ export class Renderer {
       }
     }
 
-    // Low foreground vegetation drawn last, so tall grass/reeds partially
-    // overlap the characters' feet instead of characters always reading on
-    // top of everything.
-    for (const o of obstacles) {
-      if (o.kind !== 'flower' && o.kind !== 'reed') continue;
-      if (!inView(o.x, o.y)) continue;
-      const nearFeet = Math.hypot(o.x + 0.5 - state.player.x, o.y + 0.5 - state.player.y) < 0.9;
-      if (nearFeet) this.drawObstacle(camera, o, 0);
-    }
-
     // Tool previews for marking out ground sit on top of the scene so they're never lost under foliage.
     if (tools.kind === 'bed') {
       const spec = tools.a && tools.b ? this.bedSpecOf(tools) : null;
@@ -889,6 +928,7 @@ export class Renderer {
     if (oct) drawDriftingLeaves(this.ctx, camera, zoneHere, now, state.weather.condition === 'clear' ? 1 : 2);
     this.drawWeatherOverlay(camera, state, now);
     if (!oct) {
+      this.clouds.draw(this.ctx, camera, now, daylightFactor(gm) * (1 - Math.max(this.cloudMix, this.rainMix)));
       const at = camera.worldToScreen(state.player.x * TILE_SIZE, (state.player.y - 0.4) * TILE_SIZE);
       this.light.draw(this.ctx, camera, gm, this.cloudMix, { x: at.x / camera.viewW, y: at.y / camera.viewH });
     }
@@ -1039,14 +1079,12 @@ export class Renderer {
   private drawGround(camera: Camera, bounds: TileBounds, now: number, lush: LushField | null) {
     const { ctx } = this;
     const tile = TILE_SIZE * camera.zoom;
-    const size = Math.ceil(tile) + 1;
     const key = `${tile}|${camera.viewW}|${camera.viewH}|${this.dpr}|${this.october ? 1 : 0}`;
     let gc = this.groundCache;
     if (!gc || !groundCacheCovers(gc, key, lush, camera.getViewportTileBounds(1))) gc = this.paintGroundCache(camera, bounds, lush, key);
     if (!gc) {
       // No offscreen canvas to be had: paint straight onto the screen, as ever.
-      const water: GroundWater[] = [];
-      this.paintGround(ctx, camera, bounds, lush, water);
+      this.paintGround(ctx, camera, bounds, lush);
       return;
     }
     // How far the view has slid since the ground was painted, snapped to whole
@@ -1054,15 +1092,6 @@ export class Renderer {
     const dpr = this.dpr;
     const dx = Math.round((gc.camX - camera.x) * camera.zoom * dpr) / dpr;
     const dy = Math.round((gc.camY - camera.y) * camera.zoom * dpr) / dpr;
-    // The water ripples, so it's drawn fresh underneath, through the holes left for it.
-    for (const w of gc.water) {
-      const sx = w.sx + dx;
-      const sy = w.sy + dy;
-      if (sx > camera.viewW || sy > camera.viewH || sx + size < 0 || sy + size < 0) continue;
-      const wobble = Math.sin(now * 0.002 + w.tx * 0.6 + w.ty * 0.3) * 0.15 + 0.5;
-      ctx.fillStyle = lerpColor('#1c4650', '#3f7f86', wobble);
-      ctx.fillRect(sx, sy, size, size);
-    }
     const m = ctx.getTransform();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(gc.canvas, Math.round(m.a * (gc.left + dx) + m.e), Math.round(m.d * (gc.top + dy) + m.f));
@@ -1102,10 +1131,9 @@ export class Renderer {
     g.globalAlpha = 1;
     g.clearRect(0, 0, cw, ch);
     g.setTransform(dpr, 0, 0, dpr, -left * dpr, -top * dpr);
-    const water: GroundWater[] = [];
-    const alphaReset = this.paintGround(g, camera, bounds, lush, water);
+    const alphaReset = this.paintGround(g, camera, bounds, lush);
     const end = { fillStyle: g.fillStyle, strokeStyle: g.strokeStyle, lineWidth: g.lineWidth, lineCap: g.lineCap, alphaReset };
-    this.groundCache = { canvas, key, lush, bounds: { ...bounds }, camX: camera.x, camY: camera.y, left, top, water, end };
+    this.groundCache = { canvas, key, lush, bounds: { ...bounds }, camX: camera.x, camY: camera.y, left, top, end };
     return this.groundCache;
   }
 
@@ -1126,17 +1154,13 @@ export class Renderer {
   }
 
   /**
-   * The ground itself, tile by tile. Water tiles are left as holes (in the
-   * order they'd have been painted, so every seam lies the same way) and
-   * listed in `water` for the caller to fill. Returns whether it left
-   * globalAlpha set back to 1.
+   * The ground itself, tile by tile, with the creek and its bridges laid
+   * into it. Returns whether it left globalAlpha set back to 1.
    */
-  private paintGround(ctx: CanvasRenderingContext2D, camera: Camera, bounds: TileBounds, lush: LushField | null, water: GroundWater[]): boolean {
+  private paintGround(ctx: CanvasRenderingContext2D, camera: Camera, bounds: TileBounds, lush: LushField | null): boolean {
     let alphaReset = false;
     const tile = TILE_SIZE * camera.zoom;
     const size = Math.ceil(tile) + 1;
-    const dark = new Path2D();
-    const light = new Path2D();
     const blobs: Partial<Record<GroundDetail, Path2D>> = {};
     // Ground cover under the player's plantings: leaf litter and runners,
     // plus petals or glints depending on what's been planted there.
@@ -1167,25 +1191,29 @@ export class Renderer {
         const sx = Math.floor(screen.x);
         const sy = Math.floor(screen.y);
         if (isWater(tx, ty)) {
-          water.push({ tx, ty, sx, sy });
-          ctx.clearRect(sx, sy, size, size);
+          // The soil's blend fills this in from the banks; the creek is laid over it.
           continue;
         }
 
-        const zone = zoneAt(tx, ty);
-        const t = 0.78 * smoothNoise(tx, ty, 6) + 0.22 * hash2(tx + 17.3, ty - 4.1);
+        const zone = lookZoneAt(tx, ty);
+        const lie = relief(tx, ty);
+        const t = 0.62 * smoothNoise(tx, ty, 6) + 0.12 * hash2(tx + 17.3, ty - 4.1) + 0.13 + lie * 0.13;
         let color = sampleGradient(GROUND_GRADIENTS[zone], t);
         for (const [dx, dy] of NEIGHBORS) {
-          const nz = zoneAt(tx + dx, ty + dy);
+          const nz = lookZoneAt(tx + dx, ty + dy);
           if (nz === zone || nz === 'greenhouse' || isWater(tx + dx, ty + dy)) continue;
           color = mixRgb(color, sampleGradient(GROUND_GRADIENTS[nz], t), 0.2);
         }
+        // Rises take the sun, warm; hollows fall away cool.
+        const lit = 1 + lie * 0.15;
+        color = [color[0] * lit * (1 + lie * 0.05), color[1] * lit, color[2] * lit * (1 - lie * 0.09)];
         const li = ty * GRID_W + tx;
+        const onBridge = BRIDGES.some((r) => rectContains(r, tx, ty));
         const lushHere = lush ? Math.min(1, lush.lush[li] / 0.9) : 0;
-        if (zone !== 'greenhouse') {
+        if (zone !== 'greenhouse' && !onBridge) {
           // Growth clumps: patches of thick and thin, thicker still around what's been planted.
-          const clump = smoothNoise(tx + 91, ty + 37, 4) * 0.8 + 0.2 * hash2(tx * 2.3, ty * 5.1) + lushHere * 0.5;
-          let level: VergeLevel = clump < 0.38 ? 0 : clump < 0.72 ? 1 : 2;
+          const clump = smoothNoise(tx + 91, ty + 37, 5) * 0.86 + 0.14 * hash2(tx * 2.3, ty * 5.1) + lushHere * 0.5;
+          let level: VergeLevel = clump < 0.46 ? 0 : clump < 0.68 ? 1 : 2;
           if (zone === 'rockyClearing' && level > 1) level = 1;
           const carpetAlpha = lushHere >= CARPET_FROM ? Math.min(1, (lushHere - CARPET_FROM + 0.12) / 0.3) : 0;
           const alpha = 1 - carpetAlpha;
@@ -1235,16 +1263,11 @@ export class Renderer {
 
         const detail = lushHere > 0.55 ? undefined : GROUND_DETAIL[zone];
         const d = hash2(tx * 3.1, ty * 1.7);
-        if (!detail || d > 0.62) continue;
+        if (!detail || onBridge || d > 0.4) continue;
         for (let k = 0; k < 3; k++) {
           const px = sx + (0.12 + 0.76 * hash2(tx + k * 5.3, ty * 2.1)) * tile;
           const py = sy + (0.2 + 0.7 * hash2(tx * 2.3, ty + k * 3.7)) * tile;
-          if (detail === 'grass') {
-            const lean = (hash2(tx + k, ty - k) - 0.5) * tile * 0.08;
-            const path = k % 2 === 0 ? dark : light;
-            path.moveTo(px, py);
-            path.lineTo(px + lean, py - tile * 0.13);
-          } else if (k < 2) {
+          if (k < 2) {
             const r = tile * (detail === 'pebbles' ? 0.045 : 0.05) * (0.7 + d);
             const path = (blobs[detail] ??= new Path2D());
             path.moveTo(px + r, py);
@@ -1263,9 +1286,11 @@ export class Renderer {
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(fieldCanvas, 0, 0, fw, fh, o.x, o.y, fw * tile, fh * tile);
       ctx.imageSmoothingEnabled = smooth;
-      // The water is left as holes, as before, for the ripples underneath.
-      for (const w of water) ctx.clearRect(w.sx, w.sy, size, size);
     }
+    paintGroundFeatures(ctx, camera, bounds);
+    paintTroddenGround(ctx, camera, GREENHOUSE_DOOR.x + 0.5, GREENHOUSE_DOOR.y + 0.5, 1.9, 0.95);
+    paintTroddenGround(ctx, camera, HOUSE_DOOR.x + 0.5, HOUSE_DOOR.y + 0.4, 1.5, 0.8);
+    paintCreekBed(ctx, camera, bounds);
     // The verge goes down first, straight onto the soil; litter and the carpet lie over it.
     if (vergeTiles.length) {
       const pad = VergeTiles.pad(tile);
@@ -1279,13 +1304,7 @@ export class Renderer {
       ctx.globalAlpha = 1;
       alphaReset = true;
     }
-    ctx.lineWidth = Math.max(1, tile * 0.022);
-    ctx.lineCap = 'round';
-    ctx.strokeStyle = 'rgba(28,52,22,0.32)';
-    ctx.stroke(dark);
-    ctx.strokeStyle = 'rgba(214,236,160,0.2)';
-    ctx.stroke(light);
-    ctx.lineCap = 'butt';
+    paintBankStones(ctx, camera, bounds);
     for (const kind of Object.keys(blobs) as GroundDetail[]) {
       ctx.fillStyle = BLOB_COLORS[kind];
       ctx.fill(blobs[kind]!);
@@ -1311,388 +1330,44 @@ export class Renderer {
       ctx.globalAlpha = 1;
       alphaReset = true;
     }
+    // The decks last of all: nothing takes root on a bridge.
+    paintBridgeDecks(ctx, camera, bounds);
     return alphaReset;
   }
 
-  /**
-   * The greenhouse from outside, in the same three-quarter view as the
-   * house beside it: a pitched glass roof with a crested ridge and a couple
-   * of vents propped open, a glazed front wall on a brick footing, and the
-   * plants inside showing through the glass. White-painted glazing bars, a
-   * gutter and downpipe into a rain barrel, a potting bench by the door.
-   * After dark the whole thing glows from inside.
-   */
-  private drawGreenhouseExterior(camera: Camera, gameMinutes: number, weathervane = false, now = 0) {
+  /** Paints the scenery ahead of time while the title screen is up. */
+  warmUp(camera: Camera) {
+    this.scenery.warm(TILE_SIZE * camera.zoom * Math.min(window.devicePixelRatio || 1, 2));
+  }
+
+  /** The greenhouse and house: their shadow over the garden, the picture of them, and what moves on them. */
+  private drawHomeOutside(camera: Camera, state: GameState, now: number, sun: Sun) {
     const { ctx } = this;
     const tile = TILE_SIZE * camera.zoom;
-    const f = GREENHOUSE_FOOTPRINT;
-    const tl = camera.worldToScreen(f.x * TILE_SIZE, f.y * TILE_SIZE);
-    const w = f.w * tile;
-    const h = f.h * tile;
-    const night = isNight(gameMinutes);
-    const ridgeY = tl.y + h * 0.2;
-    const wallTop = tl.y + h * 0.58;
-    const footTop = tl.y + h - tile * 0.42;
-    const bottom = tl.y + h;
-    const FRAME = '#eef0e6';
-    const FRAME_SHADE = '#c9cec0';
-    const hashN = (n: number) => {
-      const v = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-      return v - Math.floor(v);
-    };
-
-    // Shadow on the grass.
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    ctx.fillRect(tl.x + tile * 0.15, bottom - tile * 0.05, w, tile * 0.22);
-
-    // ---------------------------------------------------------------- roof
-    // Back slope (above the ridge, catching less light) and front slope.
-    const back = ctx.createLinearGradient(0, tl.y, 0, ridgeY);
-    back.addColorStop(0, night ? '#4f6a60' : '#9fbdb2');
-    back.addColorStop(1, night ? '#6e8a7c' : '#c4ddd2');
-    ctx.fillStyle = back;
-    ctx.fillRect(tl.x, tl.y, w, ridgeY - tl.y);
-    const front = ctx.createLinearGradient(0, ridgeY, 0, wallTop);
-    front.addColorStop(0, night ? '#8aa898' : '#d6eae0');
-    front.addColorStop(1, night ? '#5c7a6c' : '#a9c8bb');
-    ctx.fillStyle = front;
-    ctx.fillRect(tl.x, ridgeY, w, wallTop - ridgeY);
-    // Benches and leaves seen down through the roof glass, softened by it.
-    for (let i = 0; i < f.w * 3; i++) {
-      const lx = tl.x + (i + 0.5) * (w / (f.w * 3)) + (hashN(i) - 0.5) * tile * 0.2;
-      const ly = ridgeY + (wallTop - ridgeY) * (0.35 + hashN(i + 50) * 0.5);
-      ctx.fillStyle = `rgba(${60 + Math.round(hashN(i + 9) * 30)},${110 + Math.round(hashN(i + 3) * 40)},70,${night ? 0.28 : 0.22})`;
-      ctx.beginPath();
-      ctx.ellipse(lx, ly, tile * (0.18 + hashN(i + 7) * 0.16), tile * (0.12 + hashN(i + 8) * 0.08), hashN(i + 2) * 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Glazing bars, one to every tile, on both slopes.
-    ctx.strokeStyle = FRAME_SHADE;
-    ctx.lineWidth = Math.max(1, tile * 0.035);
+    const g = GREENHOUSE_FOOTPRINT;
+    const h = HOUSE_FOOTPRINT;
+    const at = (x: number, y: number) => camera.worldToScreen(x * TILE_SIZE, y * TILE_SIZE);
+    const reach = 1.5;
+    const dx = sun.sx * reach;
+    const dy = sun.sy * reach;
+    const pts = [at(g.x, g.y + g.h), at(g.x + dx, g.y + g.h + dy), at(h.x + h.w + dx, h.y + h.h + dy), at(h.x + h.w + dx, h.y + 1.4 + dy), at(h.x + h.w, h.y + 0.6), at(h.x + h.w, h.y + h.h)];
+    // Lighter than a tree's: most of it is glass, and the sun comes through.
+    ctx.fillStyle = `rgba(13,34,34,${sun.alpha * 0.62})`;
     ctx.beginPath();
-    for (let i = 1; i < f.w; i++) {
-      const x = tl.x + i * tile;
-      ctx.moveTo(x, tl.y);
-      ctx.lineTo(x, wallTop);
-    }
-    ctx.stroke();
-    // Two vents propped open on the front slope — wider on a warm afternoon.
-    const mod = gameMinutes % 1440;
-    const open = night ? 0.25 : mod > 11 * 60 && mod < 17 * 60 ? 1 : 0.6;
-    for (const col of [2, f.w - 3]) {
-      const vx = tl.x + col * tile + tile * 0.06;
-      const vw = tile * 0.88;
-      const vy = ridgeY + tile * 0.08;
-      const lift = tile * 0.22 * open;
-      ctx.fillStyle = 'rgba(30,50,42,0.45)';
-      ctx.fillRect(vx, vy, vw, tile * 0.55);
-      ctx.fillStyle = night ? 'rgba(170,200,186,0.85)' : 'rgba(225,240,232,0.92)';
-      ctx.beginPath();
-      ctx.moveTo(vx, vy);
-      ctx.lineTo(vx + vw, vy);
-      ctx.lineTo(vx + vw, vy + tile * 0.55 - lift);
-      ctx.lineTo(vx, vy + tile * 0.55 - lift);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = FRAME;
-      ctx.lineWidth = Math.max(1, tile * 0.03);
-      ctx.stroke();
-      // the stay holding it open
-      ctx.strokeStyle = '#6b6b62';
-      ctx.lineWidth = Math.max(1, tile * 0.015);
-      ctx.beginPath();
-      ctx.moveTo(vx + vw * 0.5, vy + tile * 0.55);
-      ctx.lineTo(vx + vw * 0.5, vy + tile * 0.55 - lift);
-      ctx.stroke();
-    }
-    // Ridge cap, with a little iron cresting and a finial at each end.
-    ctx.fillStyle = FRAME;
-    ctx.fillRect(tl.x - tile * 0.04, ridgeY - tile * 0.05, w + tile * 0.08, tile * 0.1);
-    ctx.strokeStyle = '#3a4a42';
-    ctx.lineWidth = Math.max(1, tile * 0.02);
-    ctx.beginPath();
-    for (let x = tl.x + tile * 0.25; x < tl.x + w - tile * 0.1; x += tile * 0.25) {
-      ctx.moveTo(x, ridgeY - tile * 0.05);
-      ctx.lineTo(x, ridgeY - tile * 0.18);
-    }
-    ctx.moveTo(tl.x + tile * 0.25, ridgeY - tile * 0.14);
-    ctx.lineTo(tl.x + w - tile * 0.25, ridgeY - tile * 0.14);
-    ctx.stroke();
-    ctx.fillStyle = '#3a4a42';
-    for (const x of [tl.x + tile * 0.02, tl.x + w - tile * 0.02]) {
-      ctx.fillRect(x - tile * 0.025, ridgeY - tile * 0.32, tile * 0.05, tile * 0.3);
-      ctx.beginPath();
-      ctx.arc(x, ridgeY - tile * 0.34, tile * 0.06, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // Eaves and gutter where the roof meets the wall, with a downpipe at the left corner.
-    ctx.fillStyle = FRAME;
-    ctx.fillRect(tl.x - tile * 0.08, wallTop - tile * 0.04, w + tile * 0.16, tile * 0.09);
-    ctx.fillStyle = '#3d5248';
-    ctx.fillRect(tl.x - tile * 0.1, wallTop + tile * 0.04, w + tile * 0.2, tile * 0.07);
-
-    // ---------------------------------------------------------------- front wall
-    const glassH = footTop - wallTop - tile * 0.1;
-    const gy = wallTop + tile * 0.1;
-    const wallGrad = ctx.createLinearGradient(0, gy, 0, footTop);
-    wallGrad.addColorStop(0, night ? '#6a8a7a' : '#b9d6c8');
-    wallGrad.addColorStop(1, night ? '#3e5a4c' : '#86a898');
-    ctx.fillStyle = wallGrad;
-    ctx.fillRect(tl.x, gy, w, glassH);
-    // Through the glass: shelves of pots, leaves pressing at the panes, a hanging basket or two.
-    ctx.fillStyle = 'rgba(70,52,36,0.45)';
-    ctx.fillRect(tl.x + tile * 0.1, gy + glassH * 0.62, w - tile * 0.2, tile * 0.06);
-    for (let i = 0; i < f.w * 2; i++) {
-      if (Math.abs(tl.x + (i + 0.5) * tile * 0.5 - (tl.x + (GREENHOUSE_DOOR.x - f.x + 0.5) * tile)) < tile * 0.6) continue;
-      const px = tl.x + (i + 0.5) * tile * 0.5;
-      const py = gy + glassH * 0.62;
-      ctx.fillStyle = 'rgba(180,99,63,0.55)';
-      ctx.fillRect(px - tile * 0.07, py - tile * 0.12, tile * 0.14, tile * 0.12);
-      const hue = 95 + hashN(i + 20) * 50;
-      ctx.fillStyle = `hsla(${hue},40%,${34 + hashN(i + 21) * 14}%,0.7)`;
-      const leaves = 3 + Math.floor(hashN(i + 22) * 3);
-      for (let k = 0; k < leaves; k++) {
-        const a = -Math.PI / 2 + (k - (leaves - 1) / 2) * 0.55;
-        const r = tile * (0.12 + hashN(i * 7 + k) * 0.12);
-        ctx.beginPath();
-        ctx.ellipse(px + Math.cos(a) * r, py - tile * 0.14 + Math.sin(a) * r, tile * 0.07, tile * 0.035, a, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      if (i % 5 === 2) {
-        // a trailing plant hung from the roof
-        ctx.strokeStyle = 'rgba(60,50,40,0.5)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(px, gy);
-        ctx.lineTo(px, gy + glassH * 0.18);
-        ctx.stroke();
-        ctx.fillStyle = 'rgba(70,120,60,0.65)';
-        for (let k = 0; k < 4; k++) {
-          ctx.beginPath();
-          ctx.arc(px + (k - 1.5) * tile * 0.05, gy + glassH * (0.22 + (k % 2) * 0.08) + k * tile * 0.03, tile * 0.04, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-    // Warm light inside after dark.
-    if (night) {
-      const g = ctx.createLinearGradient(0, gy, 0, footTop);
-      g.addColorStop(0, 'rgba(255,205,130,0.32)');
-      g.addColorStop(1, 'rgba(255,190,110,0.16)');
-      ctx.fillStyle = g;
-      ctx.fillRect(tl.x, gy, w, glassH);
-      ctx.fillStyle = 'rgba(255,214,140,0.1)';
-      ctx.fillRect(tl.x, ridgeY, w, wallTop - ridgeY);
-    } else {
-      // A little condensation misting the bottom of each pane.
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.fillRect(tl.x, footTop - glassH * 0.22, w, glassH * 0.22);
-    }
-    // Glazing bars and a transom across the wall.
-    ctx.strokeStyle = FRAME;
-    ctx.lineWidth = Math.max(1, tile * 0.05);
-    ctx.beginPath();
-    for (let i = 0; i <= f.w; i++) {
-      const x = tl.x + i * tile;
-      ctx.moveTo(x, gy);
-      ctx.lineTo(x, footTop);
-    }
-    ctx.moveTo(tl.x, gy + glassH * 0.3);
-    ctx.lineTo(tl.x + w, gy + glassH * 0.3);
-    ctx.stroke();
-
-    // Reflections: a couple of long diagonal glints across the glass.
-    if (!night) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(tl.x, tl.y, w, footTop - tl.y);
-      ctx.clip();
-      ctx.fillStyle = 'rgba(255,255,255,0.16)';
-      for (const [x0, ww] of [
-        [0.12, 0.5],
-        [0.45, 0.25],
-        [0.7, 0.4],
-      ] as const) {
-        const x = tl.x + w * x0;
-        ctx.beginPath();
-        ctx.moveTo(x, tl.y);
-        ctx.lineTo(x + tile * ww, tl.y);
-        ctx.lineTo(x + tile * ww - h * 0.45, footTop);
-        ctx.lineTo(x - h * 0.45, footTop);
-        ctx.closePath();
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-
-    // Brick footing, with a little moss along its foot.
-    ctx.fillStyle = '#9a5c44';
-    ctx.fillRect(tl.x, footTop, w, bottom - footTop);
-    ctx.strokeStyle = 'rgba(232,214,190,0.5)';
-    ctx.lineWidth = 1;
-    const course = (bottom - footTop) / 3;
-    ctx.beginPath();
-    for (let r = 1; r < 3; r++) {
-      ctx.moveTo(tl.x, footTop + r * course);
-      ctx.lineTo(tl.x + w, footTop + r * course);
-    }
-    for (let r = 0; r < 3; r++) {
-      for (let x = tl.x + (r % 2 ? tile * 0.2 : 0); x < tl.x + w; x += tile * 0.4) {
-        ctx.moveTo(x, footTop + r * course);
-        ctx.lineTo(x, footTop + (r + 1) * course);
-      }
-    }
-    ctx.stroke();
-    ctx.fillStyle = '#7e8a52';
-    for (let i = 0; i < f.w * 3; i++) {
-      ctx.beginPath();
-      ctx.arc(tl.x + (i + hashN(i + 70)) * (w / (f.w * 3)), bottom - tile * 0.02, tile * (0.04 + hashN(i + 71) * 0.05), Math.PI, 0);
-      ctx.fill();
-    }
-    // The frame round the outside.
-    ctx.strokeStyle = FRAME;
-    ctx.lineWidth = Math.max(1, tile * 0.06);
-    ctx.strokeRect(tl.x, tl.y, w, footTop - tl.y);
-    ctx.strokeStyle = 'rgba(30,44,38,0.6)';
-    ctx.lineWidth = Math.max(1, tile * 0.02);
-    ctx.strokeRect(tl.x - tile * 0.03, tl.y - tile * 0.03, w + tile * 0.06, h + tile * 0.06);
-
-    // Downpipe into a rain barrel at the front-left corner.
-    ctx.fillStyle = '#3d5248';
-    ctx.fillRect(tl.x + tile * 0.12, wallTop + tile * 0.08, tile * 0.07, bottom - wallTop - tile * 0.4);
-    const bx = tl.x + tile * 0.16;
-    const by = bottom + tile * 0.02;
-    ctx.fillStyle = '#6b4a2e';
-    ctx.beginPath();
-    ctx.ellipse(bx, by - tile * 0.18, tile * 0.2, tile * 0.07, 0, 0, Math.PI * 2);
+    pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
     ctx.fill();
-    ctx.fillRect(bx - tile * 0.2, by - tile * 0.5, tile * 0.4, tile * 0.32);
-    ctx.fillStyle = '#7d5a38';
-    ctx.beginPath();
-    ctx.ellipse(bx, by - tile * 0.5, tile * 0.2, tile * 0.07, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = night ? '#24343a' : '#4e7e86';
-    ctx.beginPath();
-    ctx.ellipse(bx, by - tile * 0.49, tile * 0.16, tile * 0.05, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#3a3026';
-    ctx.lineWidth = Math.max(1, tile * 0.025);
-    for (const yy of [by - tile * 0.42, by - tile * 0.26]) {
-      ctx.beginPath();
-      ctx.moveTo(bx - tile * 0.2, yy);
-      ctx.lineTo(bx + tile * 0.2, yy);
-      ctx.stroke();
-    }
-
-    // A potting bench against the footing, left of the garden door: pots, a trowel, a watering can.
-    const door = camera.worldToScreen(GREENHOUSE_DOOR.x * TILE_SIZE, GREENHOUSE_DOOR.y * TILE_SIZE);
-    const benchX = door.x - tile * 2.3;
-    const benchY = bottom - tile * 0.04;
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    ctx.fillRect(benchX + tile * 0.05, benchY + tile * 0.02, tile * 1.4, tile * 0.1);
-    ctx.fillStyle = '#6b4a2e';
-    ctx.fillRect(benchX + tile * 0.06, benchY - tile * 0.32, tile * 0.06, tile * 0.32);
-    ctx.fillRect(benchX + tile * 1.28, benchY - tile * 0.32, tile * 0.06, tile * 0.32);
-    ctx.fillStyle = '#8f6540';
-    ctx.fillRect(benchX, benchY - tile * 0.38, tile * 1.4, tile * 0.08);
+    const foot = at(g.x, g.y + g.h);
+    paintContactShade(ctx, foot.x, foot.y, (g.w + h.w) * tile, tile * 0.5, 0.42);
+    // Flagstones down from the house's step: the pattern the shop's stepping stones are cut to (data/decor.ts FLAGSTONE).
     for (let i = 0; i < 3; i++) {
-      const px = benchX + tile * (0.22 + i * 0.3);
-      ctx.fillStyle = '#b4633f';
-      ctx.beginPath();
-      ctx.moveTo(px - tile * 0.09, benchY - tile * 0.56);
-      ctx.lineTo(px + tile * 0.09, benchY - tile * 0.56);
-      ctx.lineTo(px + tile * 0.06, benchY - tile * 0.38);
-      ctx.lineTo(px - tile * 0.06, benchY - tile * 0.38);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#c97a52';
-      ctx.fillRect(px - tile * 0.1, benchY - tile * 0.58, tile * 0.2, tile * 0.04);
-      if (i !== 1) {
-        ctx.fillStyle = i ? '#5a9a4a' : '#4f8a44';
-        for (let k = 0; k < 3; k++) {
-          ctx.beginPath();
-          ctx.ellipse(px + (k - 1) * tile * 0.06, benchY - tile * 0.66 - (k % 2) * tile * 0.04, tile * 0.06, tile * 0.035, (k - 1) * 0.7, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
+      const s = at(HOUSE_DOOR.x + 0.5 + FLAGSTONE.stagger[i % 2], HOUSE_DOOR.y + 0.55 + i * FLAGSTONE.spacing);
+      drawFlagstone(ctx, s.x, s.y, tile, i);
     }
-    // a stack of empty pots under the bench
-    ctx.fillStyle = '#a65a38';
-    for (let k = 0; k < 3; k++) ctx.fillRect(benchX + tile * 0.5, benchY - tile * (0.1 + k * 0.06), tile * 0.22, tile * 0.07);
-    // the watering can by the door
-    const cx = door.x - tile * 0.45;
-    ctx.fillStyle = '#6f8a8e';
-    ctx.fillRect(cx - tile * 0.12, benchY - tile * 0.24, tile * 0.24, tile * 0.22);
-    ctx.strokeStyle = '#6f8a8e';
-    ctx.lineWidth = Math.max(1, tile * 0.04);
-    ctx.beginPath();
-    ctx.moveTo(cx + tile * 0.1, benchY - tile * 0.16);
-    ctx.lineTo(cx + tile * 0.26, benchY - tile * 0.32);
-    ctx.moveTo(cx - tile * 0.06, benchY - tile * 0.24);
-    ctx.quadraticCurveTo(cx, benchY - tile * 0.36, cx + tile * 0.06, benchY - tile * 0.24);
-    ctx.stroke();
-
-    // A climbing rose up the right-hand corner post, flowering by day.
-    for (let k = 0; k < 9; k++) {
-      const yy = bottom - tile * 0.1 - k * (bottom - wallTop) / 9;
-      const xx = tl.x + w - tile * 0.12 + Math.sin(k * 1.3) * tile * 0.1;
-      ctx.fillStyle = k % 2 ? '#3f6e3a' : '#4f8044';
-      ctx.beginPath();
-      ctx.ellipse(xx, yy, tile * 0.09, tile * 0.06, k, 0, Math.PI * 2);
-      ctx.fill();
-      if (k % 3 === 1) {
-        ctx.fillStyle = night ? '#a8667a' : '#e48aa0';
-        ctx.beginPath();
-        ctx.arc(xx + tile * 0.04, yy - tile * 0.02, tile * 0.045, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    if (weathervane) this.drawWeathervane(tl.x + w * 0.28, ridgeY - tile * 0.05, tile, now);
-
-    // Doors: the garden door in the front wall, and a back door through the
-    // north glass with its twin in the west, each glazed in a timber frame.
-    for (const d of GREENHOUSE_DOORS) {
-      const s = camera.worldToScreen(d.outside.x * TILE_SIZE, d.outside.y * TILE_SIZE);
-      if (d.wall === 'south') {
-        const dx = s.x + tile * 0.1;
-        const dw = tile * 0.8;
-        // Door-sized, like the house's: a little taller than Scott, not the whole wall.
-        const dTop = bottom - tile * 1.3;
-        ctx.fillStyle = '#4a3623';
-        ctx.fillRect(dx - tile * 0.06, dTop - tile * 0.06, dw + tile * 0.12, bottom - dTop + tile * 0.06);
-        ctx.fillStyle = night ? 'rgba(255,205,130,0.75)' : 'rgba(190,220,206,0.9)';
-        ctx.fillRect(dx, dTop, dw, (bottom - dTop) * 0.6);
-        ctx.strokeStyle = '#4a3623';
-        ctx.lineWidth = Math.max(1, tile * 0.04);
-        ctx.beginPath();
-        ctx.moveTo(dx + dw / 2, dTop);
-        ctx.lineTo(dx + dw / 2, dTop + (bottom - dTop) * 0.6);
-        ctx.moveTo(dx, dTop + (bottom - dTop) * 0.3);
-        ctx.lineTo(dx + dw, dTop + (bottom - dTop) * 0.3);
-        ctx.stroke();
-        ctx.fillStyle = '#5c4430';
-        ctx.fillRect(dx, dTop + (bottom - dTop) * 0.6, dw, (bottom - dTop) * 0.4);
-        ctx.fillStyle = '#d8b24a';
-        ctx.beginPath();
-        ctx.arc(dx + dw - tile * 0.1, dTop + (bottom - dTop) * 0.62, tile * 0.035, 0, Math.PI * 2);
-        ctx.fill();
-        // a worn step
-        ctx.fillStyle = '#8a8274';
-        ctx.fillRect(dx - tile * 0.12, bottom - tile * 0.02, dw + tile * 0.24, tile * 0.14);
-      } else if (d.wall === 'north') {
-        ctx.fillStyle = '#4a3623';
-        ctx.fillRect(s.x + tile * 0.08, s.y + tile * 0.82, tile * 0.84, tile * 0.42);
-        ctx.fillStyle = night ? 'rgba(255,205,130,0.6)' : 'rgba(160,196,182,0.9)';
-        ctx.fillRect(s.x + tile * 0.16, s.y + tile * 0.88, tile * 0.68, tile * 0.3);
-      } else {
-        // The side door: the back door's twin, turned to sit in the west glass.
-        ctx.fillStyle = '#4a3623';
-        ctx.fillRect(s.x + tile * 0.82, s.y + tile * 0.08, tile * 0.42, tile * 0.84);
-        ctx.fillStyle = night ? 'rgba(255,205,130,0.6)' : 'rgba(160,196,182,0.9)';
-        ctx.fillRect(s.x + tile * 0.88, s.y + tile * 0.16, tile * 0.3, tile * 0.68);
-      }
-    }
+    this.home.draw(ctx, camera, this.dpr, 'day');
+    if (state.owned.includes('weathervane')) this.drawWeathervane(foot.x + g.w * tile * 0.28, at(0, g.y + g.h * 0.2).y - tile * 0.05, tile, now);
+    // The fire's lit from teatime, and dies down in the morning.
+    const m = state.clock.totalMinutes % 1440;
+    this.home.drawSmoke(ctx, camera, now, m > 17 * 60 ? Math.min(1, (m - 17 * 60) / 60) : m < 8 * 60 ? Math.min(1, (8 * 60 - m) / 60) : 0);
   }
 
   /** A copper fox on the greenhouse ridge, swinging slowly with the wind. */
@@ -1747,107 +1422,91 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawObstacle(camera: Camera, o: Obstacle, lushHere: number) {
+  /** Where a piece of scenery stands, how big, and how see-through it is this frame. */
+  private standingLook(o: Obstacle, state: GameState, planted: Set<number>, dt: number): Standing {
+    let look = this.standings.get(o);
+    const x = o.x + 0.5 + (hash2(o.x, o.y) - 0.5) * (o.kind === 'tree' ? 0.24 : 0.16);
+    if (!look) {
+      const grown = o.kind === 'tree' ? 0.9 + hash2(o.y, o.x) * 0.26 : 0.9 + hash2(o.y, o.x) * 0.24;
+      // Nothing worth finding is ever lost behind a crown: a tree in front of it is a young one.
+      const crowds = o.kind === 'tree' && LANDMARKS.some((p) => p.y < o.y + 0.7 && p.y > o.y - 1.6 && Math.abs(p.x + 0.5 - x) < 1.15);
+      const size = crowds ? 0.6 : grown;
+      look = { x, y: o.y + (o.kind === 'tree' ? 0.76 : 0.72), size, full: size, alpha: 1, variant: o.seed % SCENERY_VARIANTS, flip: (o.seed & 32) > 0 };
+      this.standings.set(o, look);
+    }
+    if (o.kind !== 'tree') return look;
+    const k = 1 - Math.exp(-dt / 160);
+    let crowded = false;
+    for (let dy = 0; dy < 3 && !crowded; dy++) for (let dx = -1; dx <= 1; dx++) if ((dy || dx) && planted.has((o.y - dy) * GRID_W + o.x + dx)) crowded = true;
+    look.size += ((crowded ? Math.min(0.6, look.full) : look.full) - look.size) * k;
+    // Anyone who walks behind it can still be seen.
+    const behind = (px: number, py: number) => py < look.y && py > look.y - 2 * look.size && Math.abs(px - look.x) < 0.85 * look.size;
+    const hides = behind(state.player.x, state.player.y) || behind(state.scout.x, state.scout.y) || (state.fox.visible && behind(state.fox.x, state.fox.y));
+    look.alpha += ((hides ? 0.36 : 1) - look.alpha) * k;
+    return look;
+  }
+
+  private drawObstacleShadow(camera: Camera, o: Obstacle, look: Standing, sun: Sun) {
+    const { ctx } = this;
+    const tile = TILE_SIZE * camera.zoom;
+    const s = camera.worldToScreen(look.x * TILE_SIZE, look.y * TILE_SIZE);
+    const sprite = this.scenery.get(o.kind, zoneAt(o.x, o.y), look.variant, tile * this.dpr);
+    if (!sprite) return;
+    if (o.kind !== 'flower' && o.kind !== 'reed') {
+      const r = tile * look.size * (o.kind === 'tree' ? 0.34 : 0.42);
+      ctx.fillStyle = 'rgba(12,28,24,0.24)';
+      ctx.beginPath();
+      ctx.ellipse(s.x + r * 0.12, s.y, r, r * 0.36, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    castShadow(ctx, sprite, s.x, s.y, tile, sun, look.flip, look.size);
+  }
+
+  /** Everyone's own shadow on the grass, falling the same way as the trees'. */
+  private drawFigureShadows(camera: Camera, state: GameState, sun: Sun) {
+    const { ctx } = this;
+    const tile = TILE_SIZE * camera.zoom;
+    const cast = (x: number, y: number, tall: number, wide: number) => {
+      const s = camera.worldToScreen(x * TILE_SIZE, y * TILE_SIZE);
+      const dx = sun.sx * tall * tile;
+      const dy = sun.sy * tall * tile;
+      const w = wide * tile;
+      ctx.beginPath();
+      ctx.moveTo(s.x - w * 0.8, s.y);
+      ctx.quadraticCurveTo(s.x + dx * 0.5 - w, s.y + dy * 0.5 + w * 0.5, s.x + dx - w * 0.3, s.y + dy + w * 0.36);
+      ctx.quadraticCurveTo(s.x + dx + w * 0.7, s.y + dy + w * 0.1, s.x + dx + w * 0.2, s.y + dy - w * 0.4);
+      ctx.quadraticCurveTo(s.x + dx * 0.5 + w, s.y + dy * 0.4 - w * 0.5, s.x + w * 0.8, s.y - w * 0.2);
+      ctx.closePath();
+      ctx.fill();
+    };
+    ctx.fillStyle = `rgba(13,34,34,${sun.alpha})`;
+    if (state.player.riding) return;
+    cast(state.player.x, state.player.y + 0.26, 0.92, 0.17);
+    cast(state.scout.x, state.scout.y + 0.16, 0.34, 0.2);
+    if (state.scott.zone !== 'greenhouse' && state.scott.activity !== 'driving' && state.scott.activity !== 'napping') cast(state.scott.x, state.scott.y + 0.28, 1.1, 0.18);
+  }
+
+  private drawObstacle(camera: Camera, o: Obstacle, lushHere: number, now: number, look?: Standing) {
     const { ctx } = this;
     const tile = TILE_SIZE * camera.zoom;
     const screen = camera.worldToScreen((o.x + 0.5) * TILE_SIZE, (o.y + 0.5) * TILE_SIZE);
-    const jitter = hash2(o.x, o.y) - 0.5;
-    if (this.october && (o.kind === 'tree' || o.kind === 'bush')) {
-      if (o.kind === 'tree') drawAutumnTree(ctx, screen.x, screen.y, tile, o.x, o.y, performance.now());
+    if (!look) {
+      if (o.kind === 'tree') drawAutumnTree(ctx, screen.x, screen.y, tile, o.x, o.y, now);
       else drawAutumnBush(ctx, screen.x, screen.y, tile, o.x, o.y);
-      if (lushHere > 0.5) this.drawOvergrowth(screen.x, screen.y, tile, o, Math.min(1, (lushHere - 0.5) / 0.5));
-      return;
-    }
-    switch (o.kind) {
-      case 'tree': {
-        ctx.fillStyle = 'rgba(0,0,0,0.18)';
-        ctx.beginPath();
-        ctx.ellipse(screen.x, screen.y + tile * 0.32, tile * 0.34, tile * 0.14, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#4a3423';
-        ctx.fillRect(screen.x - tile * 0.05, screen.y - tile * 0.1, tile * 0.1, tile * 0.4);
-        // Two-tone canopy: a darker under-layer for depth, then the lit
-        // clumps on top, so the tree reads as a volume, not a flat blob.
-        const shade = lerpColor('#1f331f', '#2a4526', hash2(o.x + 2, o.y + 5));
-        ctx.fillStyle = shade;
-        ctx.beginPath();
-        ctx.arc(screen.x + jitter * tile * 0.15, screen.y - tile * 0.28, tile * 0.37, 0, Math.PI * 2);
-        ctx.fill();
-        const green = lerpColor('#2f4a2c', '#3f6b3a', hash2(o.x + 1, o.y + 1));
-        ctx.fillStyle = green;
-        ctx.beginPath();
-        ctx.arc(screen.x + jitter * tile * 0.15, screen.y - tile * 0.34, tile * 0.32, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(screen.x - tile * 0.2, screen.y - tile * 0.2, tile * 0.23, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(screen.x + tile * 0.22, screen.y - tile * 0.18, tile * 0.21, 0, Math.PI * 2);
-        ctx.fill();
-        // sunlit highlight clump
-        const highlight = lerpColor('#4d7a44', '#6a9a5a', hash2(o.x + 9, o.y + 4));
-        ctx.fillStyle = highlight;
-        ctx.beginPath();
-        ctx.arc(screen.x + jitter * tile * 0.1 - tile * 0.08, screen.y - tile * 0.4, tile * 0.14, 0, Math.PI * 2);
-        ctx.fill();
-        break;
-      }
-      case 'bush': {
-        const green = lerpColor('#3a5a34', '#4d7040', hash2(o.x, o.y + 3));
-        ctx.fillStyle = green;
-        ctx.beginPath();
-        ctx.arc(screen.x, screen.y, tile * 0.26, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(screen.x - tile * 0.16, screen.y + tile * 0.06, tile * 0.18, 0, Math.PI * 2);
-        ctx.fill();
-        const highlight = lerpColor('#5a8a4c', '#78ac68', hash2(o.x + 4, o.y + 1));
-        ctx.fillStyle = highlight;
-        ctx.beginPath();
-        ctx.arc(screen.x + tile * 0.08, screen.y - tile * 0.1, tile * 0.1, 0, Math.PI * 2);
-        ctx.fill();
-        break;
-      }
-      case 'rock': {
-        ctx.fillStyle = 'rgba(0,0,0,0.15)';
-        ctx.beginPath();
-        ctx.ellipse(screen.x, screen.y + tile * 0.16, tile * 0.28, tile * 0.1, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = lerpColor('#7c7460', '#93876a', hash2(o.x, o.y));
-        ctx.beginPath();
-        ctx.moveTo(screen.x - tile * 0.26, screen.y + tile * 0.14);
-        ctx.lineTo(screen.x - tile * 0.12, screen.y - tile * 0.2);
-        ctx.lineTo(screen.x + tile * 0.16, screen.y - tile * 0.16);
-        ctx.lineTo(screen.x + tile * 0.26, screen.y + tile * 0.12);
-        ctx.closePath();
-        ctx.fill();
-        break;
-      }
-      case 'flower': {
-        const hue = 300 + hash2(o.x, o.y) * 80;
-        ctx.fillStyle = `hsl(${hue}, 55%, 65%)`;
-        for (let i = 0; i < 4; i++) {
-          const a = (i / 4) * Math.PI * 2;
-          ctx.beginPath();
-          ctx.arc(screen.x + Math.cos(a) * tile * 0.08, screen.y + Math.sin(a) * tile * 0.08, tile * 0.07, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.fillStyle = '#e8d873';
-        ctx.beginPath();
-        ctx.arc(screen.x, screen.y, tile * 0.05, 0, Math.PI * 2);
-        ctx.fill();
-        break;
-      }
-      case 'reed': {
-        ctx.strokeStyle = '#4d7a5a';
-        ctx.lineWidth = Math.max(1, tile * 0.05);
-        for (let i = -1; i <= 1; i++) {
-          ctx.beginPath();
-          ctx.moveTo(screen.x + i * tile * 0.1, screen.y + tile * 0.2);
-          ctx.lineTo(screen.x + i * tile * 0.1 + jitter * 4, screen.y - tile * 0.28);
-          ctx.stroke();
-        }
-        break;
+    } else {
+      const sprite = this.scenery.get(o.kind, zoneAt(o.x, o.y), look.variant, tile * this.dpr);
+      if (sprite) {
+        const s = camera.worldToScreen(look.x * TILE_SIZE, look.y * TILE_SIZE);
+        // The wind crosses the valley in slow gusts; stems bend with it, trunks hardly.
+        const gust = Math.sin(now * 0.0011 - o.x * 0.35 - o.y * 0.12) * 0.6 + Math.sin(now * 0.0027 + o.seed) * 0.4;
+        const give = o.kind === 'rock' ? 0 : o.kind === 'tree' ? 0.012 : o.kind === 'bush' ? 0.014 : 0.06;
+        const bend = gust * give * (1 + Math.max(0, this.rainMix) * 1.4);
+        const t = tile * look.size;
+        ctx.save();
+        ctx.transform(look.flip ? -1 : 1, 0, -bend, 1, s.x, s.y);
+        ctx.globalAlpha = look.alpha;
+        ctx.drawImage(sprite.canvas, -sprite.ox * t, -sprite.oy * t, sprite.w * t, sprite.h * t);
+        ctx.restore();
       }
     }
     // Once the player's plants have taken the ground around it, the old
@@ -2668,6 +2327,8 @@ export class Renderer {
     if (darkness < 0.2) return;
     const { ctx } = this;
     const tile = TILE_SIZE * camera.zoom;
+    this.home.draw(ctx, camera, this.dpr, 'lit', Math.min(1, (darkness - 0.2) * 1.5));
+    drawCreekMoonlight(ctx, camera, bounds, now, darkness);
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const glow = (wx: number, wy: number, r: number, color: [number, number, number], a: number) => {
@@ -4981,17 +4642,32 @@ export class Renderer {
         }
       }
     } else if (zone === 'meadow' || zone === 'overgrownClearing') {
+      if (weather === 'rain') return;
+      const size = Math.max(2.8, 4.4 * camera.zoom);
       for (let i = 0; i < 3; i++) {
-        const bx = (w * (0.15 + i * 0.35) + Math.sin(now * 0.0015 + i * 2) * w * 0.12 + w) % w;
-        const by = h * 0.3 + Math.cos(now * 0.0021 + i * 3) * h * 0.15;
-        const flap = Math.sin(now * 0.02 + i) * 3;
-        ctx.fillStyle = i % 2 === 0 ? 'rgba(240,220,120,0.75)' : 'rgba(230,180,220,0.75)';
+        const bx = (w * (0.15 + i * 0.35) + Math.sin(now * 0.0005 + i * 2) * w * 0.16 + Math.sin(now * 0.0017 + i) * 14 + w) % w;
+        const by = h * (0.34 + i * 0.11) + Math.cos(now * 0.0007 + i * 3) * h * 0.13 + Math.sin(now * 0.004 + i) * 5;
+        const open = 0.28 + 0.72 * Math.abs(Math.sin(now * 0.011 + i * 1.9));
+        ctx.fillStyle = 'rgba(12,30,24,0.16)';
         ctx.beginPath();
-        ctx.ellipse(bx - 3, by - flap, 3, 2, 0.4, 0, Math.PI * 2);
+        ctx.ellipse(bx + size * 1.6, by + size * 4.4, size * open, size * 0.34, 0, 0, Math.PI * 2);
         ctx.fill();
-        ctx.beginPath();
-        ctx.ellipse(bx + 3, by + flap, 3, 2, -0.4, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.rotate(Math.sin(now * 0.0009 + i * 2) * 0.7);
+        for (const side of [-1, 1]) {
+          ctx.fillStyle = ['#f6dc78', '#f3efe2', '#e59a4e'][i];
+          ctx.beginPath();
+          ctx.ellipse(side * size * 0.55 * open, -size * 0.34, size * 0.62 * open, size * 0.62, side * 0.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = ['#e2b94c', '#d9d3c0', '#c4722e'][i];
+          ctx.beginPath();
+          ctx.ellipse(side * size * 0.42 * open, size * 0.38, size * 0.44 * open, size * 0.46, -side * 0.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#3a2a1c';
+        ctx.fillRect(-size * 0.07, -size * 0.6, size * 0.14, size * 1.2);
+        ctx.restore();
       }
     }
   }
@@ -5045,12 +4721,12 @@ export class Renderer {
 
   renderIndoor(camera: Camera, state: GameState, now: number, crouching = false, extras: SceneExtras = NO_EXTRAS) {
     const { ctx } = this;
-    this.clear('#241a12');
+    this.clear('#0b1b19');
     const tile = TILE_SIZE * camera.zoom;
     this.sprites.beginFrame();
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    drawInteriorShell(ctx, camera, state, now);
+    drawInteriorShell(ctx, camera, state, now, this.room, this.dpr);
     const oct = extras.october ?? null;
     this.october = null;
     if (oct) {
@@ -5085,6 +4761,15 @@ export class Renderer {
 
     const occupants = occupantsByPlace(state);
     const plantIn = (kind: 'nursery' | 'display', id: string) => (kind === 'nursery' ? occupants.beds : occupants.slots).get(id);
+
+    // Everything that stands on the floor stands in its own shade.
+    for (const f of pieces) {
+      const def = FURNITURE_DEFS[f.kind];
+      if (!def || def.layer !== 'floor') continue;
+      const fp = footprint(f.kind, f.x, f.y, f.rot ?? 0);
+      const a = camera.worldToScreen(fp.x * TILE_SIZE, fp.y * TILE_SIZE);
+      this.room.drawStandingShade(ctx, a.x, a.y, fp.w * tile, fp.h * tile, 0.5);
+    }
 
     const drawables: { y: number; draw: () => void }[] = [];
     const hanging: { piece: PlacedFurniture; slot: DisplaySlot }[] = [];
@@ -5170,13 +4855,12 @@ export class Renderer {
     if (state.owned.includes('growLights')) this.drawGrowLights(camera, now);
     if (oct) this.octoberIndoorLights(camera, oct, now);
 
-    // The living room is lamplit and warm; the greenhouse is bright and green.
-    ctx.fillStyle = 'rgba(255,200,130,0.05)';
-    ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    const edge = camera.worldToScreen((PARTITION_X + 0.5) * TILE_SIZE, 0);
-    if (edge.x < camera.viewW) {
-      ctx.fillStyle = isNight(state.clock.totalMinutes) ? 'rgba(255,170,90,0.08)' : 'rgba(255,190,120,0.05)';
-      ctx.fillRect(Math.max(0, edge.x), 0, camera.viewW, camera.viewH);
+    const day = daylightFactor(state.clock.totalMinutes);
+    this.room.drawDust(ctx, camera, now, state.weather.condition === 'clear' ? day : day * 0.3);
+    // October lights its own evenings.
+    if (!oct) {
+      const lamps = pieces.filter((f) => f.kind === 'floorLamp').map((f) => ({ x: f.x + 0.18, y: f.y }));
+      this.room.drawEvening(ctx, camera, day, lamps);
     }
 
     if (arranging) this.drawArrangeOverlay(camera, state, arranging, pieces);

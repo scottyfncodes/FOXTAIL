@@ -102,7 +102,8 @@ function journalToast(t: ToastEvent): HTMLElement {
 
 export class HUD {
   root = el('div', 'hud');
-  private zoneChip = el('div', 'hud-chip');
+  /** Where, when and how much: one plant label, written small. */
+  private zoneChip = el('div', 'hud-place');
   private timeChip = el('div', 'hud-chip');
   private weatherIcon = el('span', 'chip-icon');
   private clockText = document.createTextNode('');
@@ -142,10 +143,7 @@ export class HUD {
 
   constructor(private game: Game) {
     const top = el('div', 'hud-top');
-    const left = el('div', 'hud-chip-group');
-    left.style.display = 'flex';
-    left.style.gap = '8px';
-    left.style.flexWrap = 'wrap';
+    const left = el('div', 'hud-label');
     this.coinChip.append(coin(), this.coinText);
     this.timeChip.append(this.weatherIcon, this.clockText, this.nightIcon);
     this.journalBtn.append(icon('journal'));
@@ -153,7 +151,9 @@ export class HUD {
     this.truckBtn.append(icon('truck'));
     setIcon(this.toolBtn, 'sprig');
     this.toolBtn.setAttribute('aria-label', 'Garden');
-    left.append(this.zoneChip, this.timeChip, this.coinChip);
+    const line = el('div', 'hud-line');
+    line.append(this.timeChip, this.coinChip);
+    left.append(this.zoneChip, line);
     const right = el('div', 'hud-buttons');
     this.musicControl = new MusicControl(game.audio.music);
     right.append(this.musicControl.button, this.truckBtn, this.toolBtn, this.journalBtn, this.basketBtn);
@@ -297,6 +297,8 @@ export class HUD {
     setIcon(this.weatherIcon, WEATHER_ICON[state.weather.condition] ?? 'sun');
     setText(this.clockText, formatClock(state.clock.totalMinutes));
     setStyle(this.nightIcon, 'display', night ? '' : 'none');
+    // On a clear night the moon says it all.
+    setStyle(this.weatherIcon, 'display', night && state.weather.condition === 'clear' ? 'none' : '');
 
     const n = tools ? null : this.game.nearest;
     const nothing = !n && !tools && performance.now() < this.nothingUntil;

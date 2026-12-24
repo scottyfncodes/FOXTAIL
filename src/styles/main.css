@@ -1,3 +1,14 @@
+/* The display face, for names: the title, where you are, the head of a page.
+   Goudy Bookletter 1911 (SIL Open Font License, see src/assets/fonts). */
+@font-face {
+  font-family: 'Goudy Bookletter 1911';
+  src: url('../assets/fonts/goudy-bookletter-1911.woff2') format('woff2');
+  font-weight: 400;
+  font-display: swap;
+  /* Its figures are old-style, and a nought reads as an o: counts stay in the body face. */
+  unicode-range: U+0020-002F, U+003A-FFFF;
+}
+
 :root {
   --ink: #f4ecd8;
   --ink-dim: #cfc7b3;
@@ -11,7 +22,8 @@
   --warm-soft: rgba(214, 122, 61, 0.18);
   --danger: #c9614a;
   --radius: 14px;
-  --shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
+  --shadow: 0 6px 18px rgba(3, 14, 12, 0.34);
+  --display: 'Goudy Bookletter 1911', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
   /* A naturalist's notebook: a warm book serif that already lives on the
      device (nothing to download, works offline). The stack ends in serifs so
      a phone with none of the first few (Android, Linux) still lands on one
@@ -65,7 +77,6 @@ body {
   width: 100%;
   height: 100%;
   display: block;
-  image-rendering: pixelated;
   cursor: default;
 }
 
@@ -107,19 +118,38 @@ button {
   gap: 8px;
 }
 
-.hud-chip {
+.hud-label {
   pointer-events: auto;
+  min-width: 0;
+  max-width: 320px;
+  padding: 7px 14px 8px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
-  border-radius: 999px;
-  padding: 6px 12px;
+  border-radius: 12px;
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 246, 220, 0.06);
+}
+.hud-place {
+  font-family: var(--display);
+  font-size: 20px;
+  line-height: 1.1;
+  color: var(--ink);
+  text-wrap: balance;
+}
+.hud-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  margin-top: 4px;
+}
+.hud-chip {
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
   color: var(--ink-dim);
   display: flex;
   align-items: center;
-  gap: 6px;
-  backdrop-filter: blur(6px);
-  box-shadow: var(--shadow);
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .hud-chip strong {
@@ -134,8 +164,8 @@ button {
 
 .icon-btn {
   pointer-events: auto;
-  width: 42px;
-  height: 42px;
+  width: 44px;
+  height: 44px;
   border-radius: 12px;
   background: var(--panel-bg);
   border: 1px solid var(--panel-border);
@@ -144,7 +174,16 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 246, 220, 0.06);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.icon-btn:active {
+  background: var(--accent-strong);
+}
+@media (hover: hover) {
+  .icon-btn:hover {
+    color: var(--accent);
+  }
 }
 
 /* The game's own drawn icons (src/ui/icons.ts): an ink line in the text colour. */
@@ -325,8 +364,10 @@ button {
   width: 120px;
   height: 120px;
   border-radius: 50%;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
+  /* See-through, so the ground under her thumb is still the ground. */
+  background: radial-gradient(circle, rgba(8, 26, 23, 0.2) 52%, rgba(8, 26, 23, 0.5) 100%);
+  border: 1.5px solid rgba(244, 236, 216, 0.34);
+  box-shadow: 0 2px 10px rgba(3, 14, 12, 0.22);
   pointer-events: auto;
   position: relative;
   touch-action: none;
@@ -337,29 +378,32 @@ button {
   width: 52px;
   height: 52px;
   border-radius: 50%;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  top: 34px;
-  left: 34px;
+  background: radial-gradient(circle at 38% 32%, #f7efdb, #d8cba9 72%, #b8a982);
+  border: 1px solid rgba(62, 48, 26, 0.5);
+  box-shadow: 0 4px 10px rgba(3, 14, 12, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  top: 32.5px;
+  left: 32.5px;
   transition: transform 0.05s linear;
 }
 
 .action-btn {
   pointer-events: auto;
-  width: 74px;
-  height: 74px;
+  width: 78px;
+  height: 78px;
   border-radius: 50%;
-  background: var(--warm-soft);
-  border: 1px solid var(--warm);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: var(--shadow);
+  background: radial-gradient(circle at 38% 30%, #ea9a5b, #cd6c34 62%, #a34f24);
+  border: 1.5px solid rgba(255, 224, 178, 0.6);
+  color: #fff8e8;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-shadow: 0 1px 2px rgba(74, 28, 8, 0.75);
+  box-shadow: 0 5px 14px rgba(3, 14, 12, 0.4), inset 0 1px 0 rgba(255, 240, 210, 0.4);
 }
 
 .action-btn:active {
-  background: var(--warm);
-  color: #1a1008;
+  background: radial-gradient(circle at 50% 50%, #b75a29, #cd6c34);
+  box-shadow: 0 2px 6px rgba(3, 14, 12, 0.4), inset 0 2px 6px rgba(74, 28, 8, 0.5);
 }
 
 /* ---------- Panels ---------- */
@@ -451,10 +495,10 @@ button {
 
 .panel-header h2 {
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  font-style: italic;
+  font-family: var(--display);
+  font-size: 26px;
+  line-height: 1.1;
+  font-weight: 400;
   color: var(--leaf-strong);
 }
 
@@ -728,7 +772,7 @@ button {
   /* The hills band along the bottom is an in-flow flex item: it takes its
      preferred height when there's room and shrinks first when there isn't,
      so the card always sits whole in the sky above it. */
-  --hills-h: clamp(160px, 30vh, 300px);
+  --hills-h: clamp(170px, 42vh, 420px);
   position: fixed;
   inset: 0;
   z-index: 50;
@@ -788,19 +832,31 @@ button {
   width: 100vw;
   flex: 0 1 var(--hills-h);
   min-height: 112px;
-  max-height: min(300px, 34vh);
+  max-height: min(420px, 42vh);
   margin: 0 -20px;
   z-index: 0;
   pointer-events: none;
 }
-.start-hills svg {
+.start-scene,
+.start-scene canvas {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: 0;
   width: 100%;
   height: 100%;
-  display: block;
+  pointer-events: none;
+}
+.start-scene {
+  overflow: hidden;
+}
+/* The grass leans in the evening air, from its roots. */
+.start-grass {
+  transform-origin: 50% 100%;
+  animation: start-sway 9s ease-in-out infinite;
+}
+@keyframes start-sway {
+  0%, 100% { transform: skewX(-0.7deg); }
+  40% { transform: skewX(1.1deg); }
+  65% { transform: skewX(0.3deg); }
 }
 .start-firefly {
   position: absolute;
@@ -835,44 +891,22 @@ button {
   max-width: 440px;
   padding: 4px 0 14px;
 }
-.start-hero {
-  width: 108px;
-  height: 108px;
-  border-radius: 28px;
-  overflow: hidden;
-  background: #143a33;
-  box-shadow:
-    0 20px 44px rgba(0, 0, 0, 0.55),
-    0 0 0 1px rgba(248, 233, 184, 0.28),
-    0 0 0 6px rgba(248, 233, 184, 0.06),
-    0 0 80px rgba(248, 233, 184, 0.1);
-  animation: start-bob 6s ease-in-out infinite;
-}
-.start-hero img {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-@keyframes start-bob {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-5px); }
-}
 .start-overlay h1 {
-  font-size: clamp(38px, 9vw, 56px);
-  letter-spacing: 0.2em;
-  line-height: 1;
-  margin: 10px 0 0;
-  padding-left: 0.2em;
-  color: var(--ink);
-  font-weight: 700;
-  text-shadow: 0 4px 24px rgba(0, 0, 0, 0.5);
+  font-family: var(--display);
+  font-size: clamp(76px, 23vw, 124px);
+  letter-spacing: -0.01em;
+  line-height: 0.9;
+  margin: 0;
+  color: #f8efd9;
+  font-weight: 400;
+  text-shadow: 0 2px 0 rgba(4, 18, 18, 0.35), 0 10px 40px rgba(0, 0, 0, 0.35);
 }
 .start-tagline {
-  color: var(--accent);
+  color: #f0c88c;
   font-style: italic;
-  font-size: 16px;
+  font-size: 17px;
   letter-spacing: 0.02em;
-  margin-top: -6px;
+  margin-top: 2px;
 }
 .start-tagline::before,
 .start-tagline::after {
@@ -882,10 +916,10 @@ button {
   height: 1px;
   margin: 0 10px;
   vertical-align: middle;
-  background: linear-gradient(90deg, transparent, rgba(95, 201, 184, 0.7));
+  background: linear-gradient(90deg, transparent, rgba(240, 200, 140, 0.7));
 }
 .start-tagline::after {
-  background: linear-gradient(90deg, rgba(95, 201, 184, 0.7), transparent);
+  background: linear-gradient(90deg, rgba(240, 200, 140, 0.7), transparent);
 }
 .start-stats {
   display: grid;
@@ -1007,16 +1041,14 @@ button {
   text-underline-offset: 3px;
 }
 @media (max-height: 720px) {
-  .start-hero { width: 88px; height: 88px; border-radius: 24px; }
   .start-card { gap: 10px; }
-  .start-overlay h1 { font-size: clamp(34px, 8.5vw, 48px); margin-top: 6px; }
+  .start-overlay h1 { font-size: clamp(64px, 19vw, 92px); }
   .start-overlay p { font-size: 14.5px; }
   .start-stats { margin-top: 2px; padding: 8px 4px; }
   .start-stat-value { font-size: 19px; }
   .start-overlay .primary-btn { padding: 12px 40px; font-size: 16px; }
 }
 @media (max-height: 600px) {
-  .start-hero { width: 64px; height: 64px; border-radius: 18px; }
   .start-card { gap: 8px; }
   .start-overlay p { font-size: 14px; }
 }
@@ -1028,7 +1060,7 @@ button {
   .start-stat-label { font-size: 9.5px; letter-spacing: 0.1em; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .start-star, .start-firefly, .start-hero { animation: none; }
+  .start-star, .start-firefly, .start-grass { animation: none; }
   .start-firefly { opacity: 0.6; }
 }
 
@@ -1466,25 +1498,18 @@ button {
   }
 }
 
-.hud-chip {
-  white-space: nowrap;
-}
-
-.hud-chip-group {
-  flex-wrap: wrap;
-  min-width: 0;
-}
-
-/* Phones: the three chips stack into a compact column instead of wrapping mid-word. */
 @media (max-width: 480px) {
-  .hud-chip-group {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 5px !important;
+  .hud-label {
+    padding: 6px 12px 7px;
+  }
+  .hud-place {
+    font-size: 18px;
+  }
+  .hud-line {
+    column-gap: 10px;
   }
   .hud-chip {
-    padding: 4px 10px;
-    font-size: 12px;
+    font-size: 12.5px;
   }
 }
 
@@ -2075,7 +2100,7 @@ body.theme-october {
   --bg-deep: #160d1e;
   --warm: #ff8a2a;
 }
-body.theme-october .hud-chip,
+body.theme-october .hud-label,
 body.theme-october .icon-btn {
   box-shadow: 0 0 0 1px rgba(255, 140, 50, 0.12), 0 6px 18px rgba(20, 0, 30, 0.5), inset 0 -2px 8px rgba(255, 120, 30, 0.08);
 }
@@ -2170,8 +2195,8 @@ body.theme-october .start-overlay .primary-btn {
   border-color: rgba(255, 210, 140, 0.6);
   box-shadow: 0 0 24px rgba(255, 130, 40, 0.45);
 }
-body.theme-october .start-hills svg {
-  filter: sepia(0.45) hue-rotate(-25deg) saturate(0.8) brightness(0.75);
+body.theme-october .start-scene {
+  filter: hue-rotate(-16deg) saturate(0.85) brightness(0.78);
 }
 body.theme-october .start-bat {
   filter: brightness(0);
@@ -2179,10 +2204,10 @@ body.theme-october .start-bat {
 }
 @media (max-width: 520px) {
   body.theme-october .start-moon {
-    top: 3%;
+    top: 2%;
     right: 5%;
-    width: 60px;
-    height: 60px;
+    width: 48px;
+    height: 48px;
   }
 }
 
@@ -2498,9 +2523,7 @@ body.theme-october .start-bat {
   transition: opacity 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 .action-btn.ready {
-  background: radial-gradient(circle at 40% 35%, rgba(240, 160, 100, 0.55), rgba(214, 122, 61, 0.35) 70%);
-  box-shadow: var(--shadow), 0 0 0 3px rgba(214, 122, 61, 0.18);
-  letter-spacing: 0.04em;
+  box-shadow: 0 5px 14px rgba(3, 14, 12, 0.4), 0 0 0 4px rgba(214, 122, 61, 0.28), inset 0 1px 0 rgba(255, 240, 210, 0.4);
 }
 .action-btn.nod {
   animation: action-nod 0.35s ease;

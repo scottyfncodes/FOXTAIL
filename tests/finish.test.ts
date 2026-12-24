@@ -60,7 +60,7 @@ describe('the title screen', () => {
     const overlay = new StartOverlay(() => {}, () => {}, false, () => ({ day: 3, plants: 4, species: 2, coins: 50, awayMs: 0 }));
     const brand = overlay.root.querySelector('.start-brand')!;
     const body = overlay.root.querySelector('.start-body')!;
-    expect(brand.querySelector('h1')?.textContent).toBe('FOXTAIL');
+    expect(brand.querySelector('h1')?.textContent).toBe('Foxtail');
     expect(brand.querySelector('.start-tagline')).not.toBeNull();
     expect(body.querySelector('.primary-btn')?.textContent).toBe('Continue');
     expect(body.querySelector('.start-stats')).not.toBeNull();
