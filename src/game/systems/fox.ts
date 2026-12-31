@@ -42,6 +42,28 @@ export const ARRIVE_WITH_PLAYER = 7.5;
 /** Real seconds before a trail simply peters out. */
 export const TRAIL_MAX_SECONDS = 150;
 const VANISH_SECONDS = 1.6;
+
+// The distances above are for a wide screen. On a phone upright, only about
+// four tiles show either side of Ellen, and a fox waiting at 6.5 is waiting
+// where nobody can see it. So wherever the screen is smaller than they are,
+// it keeps to what's in sight instead: it appears inside the edge, runs to
+// the edge, and stops there to look back.
+
+/** How far toward the edge of sight it first appears, and how far it runs before it stops (1 is the edge itself). */
+const APPEAR_AT = 0.8;
+const STOP_AT = 0.9;
+/** Real seconds it stands watching you before it bolts, so it's seen before it's gone. */
+export const NOTICED_AFTER = 1.2;
+/** Real seconds it holds a look back, unless you're all but on top of it. */
+export const LOOK_BACK_FOR = 0.7;
+const ON_TOP_OF_IT = 1.4;
+/** In dashes this short it has to be quicker off the mark. */
+const FOX_DASH = 4.9;
+/** Real seconds it waits by a patch for you to come over, and how close counts as coming. */
+const SHOW_SECONDS = 15;
+const SHOWN_AT = 2.2;
+/** How far off the patch it stops, so it's beside what it's showing you and not on top of it. */
+const BESIDE = 1.05;
 /**
  * Odds the fox has a hunch about a rare find you're missing, when one is in
  * season nearby. Each time it could have and didn't, the odds grow by this
@@ -49,13 +71,32 @@ const VANISH_SECONDS = 1.6;
  */
 export const HUNCH_CHANCE = 0.2;
 
+/** How much of the valley is in sight around Ellen, clear of the HUD, in tiles each way. */
+export interface Sight {
+  left: number;
+  right: number;
+  up: number;
+  down: number;
+}
+
+/** How far out toward the edge of sight a point is: 0 at Ellen's feet, 1 at the edge, more beyond it. */
+export function towardEdge(sight: Sight, dx: number, dy: number): number {
+  return Math.max(dx < 0 ? -dx / sight.left : dx / sight.right, dy < 0 ? -dy / sight.up : dy / sight.down);
+}
+
+/** Tiles from Ellen to the edge of sight in this direction. */
+function reach(sight: Sight, dx: number, dy: number): number {
+  const d = Math.hypot(dx, dy) || 1;
+  return d / Math.max(0.001, towardEdge(sight, dx || 0.001, dy));
+}
+
 function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(ax - bx, ay - by);
 }
 
 // The fox shows you things. Its secret patches come first; otherwise it
 // trots over to whatever's growing nearby that you've never seen.
-function pickCandidate(state: GameState, zone: ZoneId, points: DiscoverySpot[], rand: () => number): DiscoverySpot | null {
+function pickCandidate(state: GameState, zone: ZoneId, points: DiscoverySpot[], rand: () => number, nearest: { x: number; y: number } | null): DiscoverySpot | null {
   const inZone = points.filter((p) => p.zone === zone);
   const secret = inZone.filter((p) => p.foxLed && !state.spots[p.id]?.revealed);
   if (secret.length > 0) return secret[Math.floor(rand() * secret.length)];
@@ -63,6 +104,8 @@ function pickCandidate(state: GameState, zone: ZoneId, points: DiscoverySpot[], 
     const c = spotContent(state, p);
     return !!c && !hasFound(state, c.defId, c.variantId);
   });
+  // The very first time, whatever's closest: a few steps, not a trek.
+  if (nearest && unseen.length > 0) return unseen.reduce((a, b) => (dist(b.x, b.y, nearest.x, nearest.y) < dist(a.x, a.y, nearest.x, nearest.y) ? b : a));
   if (unseen.length > 0) return unseen[Math.floor(rand() * unseen.length)];
   return followHunch(state, inZone, rand);
 }
@@ -111,13 +154,16 @@ export interface FoxTickContext {
   pickTrailDestination?: (rand: () => number) => { x: number; y: number } | null;
   /** Whether the fox could be standing here (not in the creek, on a roof, inside a tree). */
   isOpen?: (x: number, y: number) => boolean;
+  /** What the screen shows around Ellen. Without it, the fox keeps its wide-screen distances. */
+  sight?: Sight;
 }
 
 /** A spot near (x, y) at roughly this distance where the fox can actually be. */
-function placeNear(ctx: FoxTickContext, x: number, y: number, dist: number, angle: number | null): { x: number; y: number } {
+function placeNear(ctx: FoxTickContext, x: number, y: number, far: number, angle: number | null): { x: number; y: number } {
   for (let i = 0; i < 12; i++) {
     const a = angle !== null && i < 6 ? angle + (i % 2 ? 1 : -1) * i * 0.35 : ctx.rand() * Math.PI * 2;
-    const r = angle !== null ? dist : dist * (0.5 + ctx.rand() * 0.5);
+    const shown = ctx.sight ? Math.min(far, reach(ctx.sight, Math.cos(a), Math.sin(a)) * APPEAR_AT) : far;
+    const r = angle !== null ? shown : shown * (0.5 + ctx.rand() * 0.5);
     const px = x + Math.cos(a) * r;
     const py = y + Math.sin(a) * r;
     if (!ctx.isOpen || ctx.isOpen(px, py)) return { x: px, y: py };
@@ -157,6 +203,7 @@ function goAway(state: GameState, now: number, rand: () => number, long: boolean
   fox.lostFor = 0;
   fox.trailTime = 0;
   fox.fled = false;
+  fox.stillFor = 0;
   const [a, b] = long ? [TRAIL_COOLDOWN_MIN, TRAIL_COOLDOWN_MAX] : [COOLDOWN_MIN, COOLDOWN_MAX];
   fox.nextEventAt = now + a + rand() * (b - a);
 }
@@ -175,6 +222,9 @@ export function tickFox(state: GameState, ctx: FoxTickContext): FoxTickResult {
     return result;
   }
   const dp = dist(fox.x, fox.y, ctx.playerX, ctx.playerY);
+  const sight = ctx.sight;
+  const edge = sight ? towardEdge(sight, fox.x - ctx.playerX, fox.y - ctx.playerY) : 0;
+  const room = sight ? reach(sight, fox.x - ctx.playerX, fox.y - ctx.playerY) : Infinity;
 
   switch (fox.behavior) {
     case 'idle':
@@ -185,16 +235,20 @@ export function tickFox(state: GameState, ctx: FoxTickContext): FoxTickResult {
       // part of the world from the start; and if it hasn't yet run from you
       // by its third, it does then. Neither is ever announced.
       const firstVisit = state.foxLog.sightings <= 1;
-      const owesTrail = state.foxLog.trailsStarted === 0 && state.foxLog.sightings >= 3;
+      const owesTrail = !firstVisit && (state.foxLog.trailOwed || (state.foxLog.trailsStarted === 0 && state.foxLog.sightings >= 3));
       const wantsToLead = firstVisit || (!owesTrail && ctx.rand() < 0.65);
-      const candidate = wantsToLead ? pickCandidate(state, ctx.playerZone, ctx.discoveryPoints, ctx.rand) : null;
+      const candidate = wantsToLead ? pickCandidate(state, ctx.playerZone, ctx.discoveryPoints, ctx.rand, firstVisit && sight ? { x: ctx.playerX, y: ctx.playerY } : null) : null;
+      const alreadyHere = !!sight && fox.behavior === 'idle' && fox.visible;
       fox.zone = ctx.playerZone;
       fox.visible = true;
       fox.targetDiscoveryId = null;
       if (candidate) {
-        const at = placeNear(ctx, ctx.playerX, ctx.playerY, 2.1, null);
-        fox.x = at.x;
-        fox.y = at.y;
+        // Already sitting there in plain sight (as it is when you first step out): it gets up and goes from where it is.
+        if (!(alreadyHere && edge <= 1)) {
+          const at = placeNear(ctx, ctx.playerX, ctx.playerY, 2.1, null);
+          fox.x = at.x;
+          fox.y = at.y;
+        }
         fox.behavior = 'leading';
         fox.targetDiscoveryId = candidate.id;
         break;
@@ -211,7 +265,10 @@ export function tickFox(state: GameState, ctx: FoxTickContext): FoxTickResult {
         fox.destY = dest.y;
         fox.lostFor = 0;
         fox.trailTime = 0;
-        fox.trailReward = rollTrailReward(ctx.rand);
+        // Until you've once followed it to the end, there's always something growing there.
+        const rolled = rollTrailReward(ctx.rand);
+        fox.trailReward = state.foxLog.trailsFollowed === 0 ? 'plant' : rolled;
+        fox.stillFor = 0;
         fox.fled = false;
         fox.facing = ctx.playerX < fox.x ? 'left' : 'right';
         break;
@@ -228,14 +285,21 @@ export function tickFox(state: GameState, ctx: FoxTickContext): FoxTickResult {
       let ty: number;
       if (fox.behavior === 'leading' && fox.targetDiscoveryId) {
         const dp2 = ctx.discoveryPoints.find((p) => p.id === fox.targetDiscoveryId);
-        tx = dp2?.x ?? fox.x;
-        ty = dp2?.y ?? fox.y;
+        tx = dp2 ? dp2.x + (sight ? 0.5 : 0) : fox.x;
+        ty = dp2 ? dp2.y + (sight ? 0.5 : 0) : fox.y;
       } else {
         tx = fox.x;
         ty = fox.y;
       }
       const d = dist(fox.x, fox.y, tx, ty);
-      if (d > ARRIVE_DIST) {
+      const there = d <= (sight && fox.behavior === 'leading' ? BESIDE : ARRIVE_DIST);
+      if (!there && edge > STOP_AT && dp > SHOWN_AT && fox.lostFor < IGNORED_AFTER) {
+        // About to trot out of sight: it sits and waits for you to catch up, for a while.
+        fox.lostFor += ctx.dtSeconds;
+        fox.stillFor = (fox.stillFor ?? 0) + ctx.dtSeconds;
+        fox.facing = ctx.playerX < fox.x ? 'left' : 'right';
+      } else if (!there) {
+        fox.stillFor = 0;
         // Round the house, not over it, and over a bridge, never through the creek.
         const wp = overlandWaypoint(fox.x, fox.y, tx, ty);
         const wd = Math.max(0.0001, dist(fox.x, fox.y, wp.x, wp.y));
@@ -254,25 +318,41 @@ export function tickFox(state: GameState, ctx: FoxTickContext): FoxTickResult {
           }
         }
         fox.behavior = 'paused';
+        fox.stillFor = 0;
         fox.nextEventAt = ctx.now + PAUSE_MINUTES;
       }
       break;
     }
     case 'paused': {
-      if (ctx.now >= fox.nextEventAt) goAway(state, ctx.now, ctx.rand, false);
+      fox.stillFor = (fox.stillFor ?? 0) + ctx.dtSeconds;
+      if (sight && fox.targetDiscoveryId) {
+        fox.facing = ctx.playerX < fox.x ? 'left' : 'right';
+        // It's showing you something: it stays by it until you've come to see.
+        if (dp > SHOWN_AT && fox.stillFor < SHOW_SECONDS) {
+          fox.nextEventAt = ctx.now + PAUSE_MINUTES;
+          break;
+        }
+      }
+      if (ctx.now < fox.nextEventAt) break;
+      if (sight) vanish(state);
+      else goAway(state, ctx.now, ctx.rand, false);
       break;
     }
     case 'lookingBack': {
       fox.trailTime += ctx.dtSeconds;
+      fox.stillFor = (fox.stillFor ?? 0) + ctx.dtSeconds;
       fox.facing = ctx.playerX < fox.x ? 'left' : 'right';
       const atDest = fox.destX !== null && fox.destY !== null && dist(fox.x, fox.y, fox.destX, fox.destY) <= ARRIVE_DIST;
-      if (atDest && fox.fled && dp <= ARRIVE_WITH_PLAYER) {
+      if (atDest && fox.fled && dp <= ARRIVE_WITH_PLAYER && (!sight || (edge < 1 && fox.stillFor >= LOOK_BACK_FOR))) {
         result.trailEnded = { x: fox.destX!, y: fox.destY!, reward: fox.trailReward ?? 'nothing' };
         state.foxLog.trailsFollowed++;
+        delete state.foxLog.trailOwed;
         vanish(state);
         break;
       }
-      if (!atDest && dp < (fox.fled ? RESUME_DIST : STARTLE_DIST)) {
+      const near = fox.fled ? Math.min(RESUME_DIST, room * 0.7) : Math.min(STARTLE_DIST, room * 0.75);
+      const settled = !sight || dp < ON_TOP_OF_IT || fox.stillFor >= (fox.fled ? LOOK_BACK_FOR : NOTICED_AFTER);
+      if (!atDest && dp < near && settled) {
         if (!fox.fled) {
           fox.fled = true;
           state.foxLog.trailsStarted++;
@@ -302,14 +382,15 @@ export function tickFox(state: GameState, ctx: FoxTickContext): FoxTickResult {
         break;
       }
       const toDest = dist(fox.x, fox.y, fox.destX, fox.destY);
-      if (dp > WAIT_DIST || toDest <= ARRIVE_DIST) {
+      if (dp > WAIT_DIST || edge > STOP_AT || toDest <= ARRIVE_DIST) {
         // Stop and look back: are you coming?
+        fox.stillFor = 0;
         fox.behavior = 'lookingBack';
         break;
       }
       const leg = nextLeg(fox.x, fox.y, fox.destX, fox.destY);
       const d = Math.max(0.0001, dist(fox.x, fox.y, leg.x, leg.y));
-      const step = Math.min(FOX_RUN * ctx.dtSeconds, d);
+      const step = Math.min((room < WAIT_DIST ? FOX_DASH : FOX_RUN) * ctx.dtSeconds, d);
       fox.x += ((leg.x - fox.x) / d) * step;
       fox.y += ((leg.y - fox.y) / d) * step;
       if (Math.abs(leg.x - fox.x) > 0.05) fox.facing = leg.x > fox.x ? 'right' : 'left';
@@ -322,7 +403,7 @@ export function tickFox(state: GameState, ctx: FoxTickContext): FoxTickResult {
     }
     case 'vanishing': {
       fox.trailTime += ctx.dtSeconds;
-      if (fox.trailTime >= VANISH_SECONDS) goAway(state, ctx.now, ctx.rand, true);
+      if (fox.trailTime >= VANISH_SECONDS) goAway(state, ctx.now, ctx.rand, fox.destX !== null);
       break;
     }
   }

@@ -1,0 +1,30 @@
+{
+  "features": [
+    {
+      "name": "the title opens onto the valley",
+      "requirement": "stepping outside starts the game with the HUD showing",
+      "steps": [
+        { "click": ".start-overlay button" },
+        { "wait": 1200 },
+        { "expect": ".hud-place", "text": "The Meadow" },
+        { "assert": "window.__game.state === 'playing'" }
+      ]
+    },
+    {
+      "name": "the first cutting is answered at once",
+      "requirement": "a new find is what the game talks about the moment it's taken",
+      "steps": [
+        { "click": ".start-overlay button" },
+        { "wait": 1200 },
+        { "assert": "['a','s'].forEach((key) => window.dispatchEvent(new KeyboardEvent('keydown', { key }))) || true" },
+        { "wait": 1050 },
+        { "assert": "['a','s'].forEach((key) => window.dispatchEvent(new KeyboardEvent('keyup', { key }))) || true" },
+        { "wait": 200 },
+        { "press": "e" },
+        { "wait": 400 },
+        { "expect": ".toast.discovery", "text": "New discovery" },
+        { "assert": "window.__game.species === 1 && window.__game.basket === 1" }
+      ]
+    }
+  ]
+}

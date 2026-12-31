@@ -213,6 +213,9 @@ export interface FoxFind {
   expiresAt: number;
 }
 
+/** A clump of foxtail: x, y (tiles) and the seed it's drawn from. */
+export type FoxtailClump = [x: number, y: number, seed: number];
+
 export interface FoxLog {
   sightings: number;
   trailsStarted: number;
@@ -222,6 +225,8 @@ export interface FoxLog {
   lastTrailAt: number | null;
   /** Times the fox could have led you to a rare find and didn't; each one makes the next likelier. */
   hunchMisses: number;
+  /** Followed by nobody since foxtail began coming up behind it: its next visit is a run. */
+  trailOwed?: boolean;
 }
 
 export interface PlacedDecor {
@@ -267,6 +272,8 @@ export interface FoxState {
   trailReward: FoxFindKind | 'nothing' | null;
   /** It has actually run from you on this visit (rather than just watching). */
   fled: boolean;
+  /** Real seconds it has been standing where it is, watching you. */
+  stillFor?: number;
 }
 
 export type ScoutBehavior = 'following' | 'idleSit' | 'idleSniff' | 'idleLook' | 'noticing' | 'leading' | 'pointing' | 'chasingFrog' | 'toGator' | 'onGator';
@@ -440,6 +447,8 @@ export interface GameState {
   clearedObstacles: string[];
   foxFinds: FoxFind[];
   foxLog: FoxLog;
+  /** Foxtail grass, come up where the fox ran and was followed (see systems/foxtail.ts): x, y, seed for each clump. */
+  foxtail: FoxtailClump[];
   /** Putt-putt on the living-room mat. */
   putting: PuttingRecord;
   /** Acorn pitch, rock skipping, the garden maze and the rest, by game id. */
@@ -533,6 +542,7 @@ export function createNewGame(): GameState {
     clearedObstacles: [],
     foxFinds: [],
     foxLog: { sightings: 0, trailsStarted: 0, trailsFollowed: 0, trailsLost: 0, finds: 0, lastTrailAt: null, hunchMisses: 0 },
+    foxtail: [],
     putting: { rounds: 0, best: null, aces: [] },
     minigames: {},
     curiosities: {},
@@ -544,8 +554,9 @@ export function createNewGame(): GameState {
     spots: {},
     hints: [],
     fox: {
-      x: PLAYER_START.x + 4,
-      y: PLAYER_START.y + 2,
+      // Sitting there, in plain sight, watching the door as you come out of the title.
+      x: PLAYER_START.x + 2.3,
+      y: PLAYER_START.y + 0.2,
       zone: 'meadow',
       behavior: 'idle',
       targetDiscoveryId: null,
