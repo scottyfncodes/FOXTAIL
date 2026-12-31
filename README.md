@@ -448,6 +448,11 @@ furniture and garden pieces). Esc also closes whatever panel is open. Progress a
   the whole valley, down to where Ellen's standing, and one line about it. The
   view is painted once (`Renderer.paintPlate`) and moved over, so it stays
   smooth however much has grown.
+  In a grown valley what stands about (plants, scenery, foxtail) is painted a
+  share a frame into a few layers cut wherever someone is walking
+  (`Canopy.ts`), so a frame costs much the same however much has grown. A new
+  kind of thing outdoors goes in `stills` if it only sways, `drawables` if it
+  moves.
 - `src/game/data/golfBalls.ts` — every kind of golf ball (add one with one line);
   `src/game/systems/golfBalls.ts` — finding them, counting them, the odds.
   Messages go through `src/game/systems/toasts.ts`, which sizes how long each

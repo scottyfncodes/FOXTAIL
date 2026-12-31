@@ -57,6 +57,7 @@ import { catLift } from '../systems/cat';
 import { foxFade } from '../systems/fox';
 import type { RisingFoxtail } from '../systems/foxtail';
 import { FoxtailArt } from './FoxtailArt';
+import { Canopy, bandAt, layerAt, nearestBand, planBands, showLayer, type CanopyLayer, type CanopySet } from './Canopy';
 import { isCouchNap, isCouchSpot } from '../data/scottSpots';
 import { PATH_WIDTH, bedCost, clearingSpecOf } from '../systems/landscape';
 import { dipAmount, smiling, DIP_END, type ChaseReaction } from '../systems/scott';
@@ -426,6 +427,22 @@ function fixtureRect(f: PlacedFurniture): LivingFixture {
 }
 
 type TileBounds = { minX: number; maxX: number; minY: number; maxY: number };
+/** Something that stands in the scene, sorted by where its foot is (world y). */
+interface Drawable {
+  y: number;
+  draw: () => void;
+  /** What moves has a name, so its pace is known from one frame to the next. */
+  id?: string;
+  /** Depth either side of it, in tiles, that must be drawn afresh along with it. */
+  reach?: number;
+  /** Doesn't say for itself how tall it is as it's painted: allow it plenty. */
+  roomy?: boolean;
+}
+type InView = (x: number, y: number, pad?: number) => boolean;
+const byDepth = (a: Drawable, b: Drawable) => a.y - b.y;
+/** Wading through foxtail, Ellen bends every clump this near. */
+const BRUSHING_REACH = 0.7;
+
 interface GroundCache {
   canvas: HTMLCanvasElement;
   /** Zoom, view size, pixel ratio and look it was painted for. */
@@ -782,16 +799,12 @@ export class Renderer {
 
     // Everything that stands up off the ground is depth-sorted together, so
     // Ellen can walk behind a big monstera and in front of a small one.
-    const drawables: { y: number; draw: () => void }[] = [];
+    const drawables: Drawable[] = [];
+    // What only stands there, leaning in the wind: in a grown valley it's kept in layers (see Canopy).
+    const stills: Drawable[] = [];
     const movingId = extras.tools.kind === 'plant' ? extras.tools.plantId : null;
-    for (const p of Object.values(state.plants)) {
-      if (p.location.kind !== 'wild' || !inView(p.location.x, p.location.y, 3) || p.id === movingId) continue;
-      const loc = p.location;
-      const lushHere = lush ? Math.min(1, lush.lush[Math.floor(loc.y) * GRID_W + Math.floor(loc.x)] / 0.9) : 0;
-      if (drawnAsCarpet(p, lushHere)) continue;
-      planted.add(Math.floor(loc.y) * GRID_W + Math.floor(loc.x));
-      drawables.push({ y: loc.y, draw: () => this.drawWildPlant(camera, state, p, loc.x, loc.y, now) });
-    }
+    this.collectPlants(camera, state, lush, now, movingId, inView, stills, planted);
+    const plants = stills.length;
     // The standing scenery: every shadow goes down first, then each thing is sorted in with everyone else.
     const dt = Math.min(100, Math.max(0, now - this.lastSceneAt));
     this.lastSceneAt = now;
@@ -804,27 +817,21 @@ export class Renderer {
       }
       const look = this.standingLook(o, state, planted, dt);
       standing.push({ o, look });
-      drawables.push({ y: look.y, draw: () => this.drawObstacle(camera, o, lushHere, now, look) });
+      stills.push({ y: look.y, draw: () => this.drawObstacle(camera, o, lushHere, now, look) });
     }
     for (const { o, look } of standing) this.drawObstacleShadow(camera, o, look, sun);
     this.drawFigureShadows(camera, state, sun);
-    for (const r of BRIDGES) {
-      if (inView(r.x + r.w / 2, r.y + r.h, 4)) drawables.push({ y: r.y + r.h + 0.04, draw: () => drawBridgeRail(this.ctx, camera, r, true, sun) });
-    }
-    for (const spot of DISCOVERY_SPOTS) {
-      if (!inView(spot.x, spot.y)) continue;
-      drawables.push({ y: spot.y + 0.5, draw: () => this.drawSpot(camera, state, spot, now) });
-    }
+    const clumps = extras.foxtail?.standing ?? state.foxtail;
+    this.collectFixtures(camera, state, clumps, now, inView, stills);
     // While arranging outdoors, a piece being dragged is drawn where the finger has it.
     const yard = extras.tools.kind === 'yard' ? extras.tools : null;
     const decor: PlacedDecor[] = state.decor.map((d) => (yard?.drag?.id === d.id ? { ...d, x: yard.drag.x, y: yard.drag.y } : d));
     if (yard?.pending) decor.push({ id: '__pending', decorId: yard.pending.decorId, x: yard.pending.x, y: yard.pending.y, rot: yard.pending.rot, ...(yard.pending.decorId === 'gardenPond' ? nextPondSize(state) : {}) });
     const stall = yard?.drag?.id === STALL_ID ? { ...stallRect(state), x: yard.drag.x, y: yard.drag.y } : stallRect(state);
-    for (const d of decor) {
-      if (!inView(d.x, d.y)) continue;
-      // A trellis stands just behind whatever is climbing it.
-      drawables.push({ y: d.decorId === 'gardenTrellis' ? d.y - 0.1 : d.y, draw: () => this.turnDecor(camera, d, (p) => this.drawDecor(camera, p, state, now)) });
-    }
+    // Nothing in the yard moves but what's in your hand, and what lives in a pond.
+    const [pondsAndHeld, standingDecor] = yard ? [decor, []] : [decor.filter((d) => d.decorId === 'gardenPond'), decor.filter((d) => d.decorId !== 'gardenPond')];
+    this.collectYard(camera, state, pondsAndHeld, yard ? stall : null, now, inView, drawables);
+    this.collectYard(camera, state, standingDecor, yard ? null : stall, now, inView, stills);
     // The little games' set-ups: the stone cairn, the maze arch, the bucket of sticks, the lily pads…
     const bloom = Math.min(1, Object.keys(state.collection).length / 24);
     for (const g of MINI_GAMES) {
@@ -838,44 +845,14 @@ export class Renderer {
         },
       });
     }
-    // The first tee of Scott's garden course, under the oaks.
-    if (inView(GARDEN_TEE_SPOT.x, GARDEN_TEE_SPOT.y, 2)) {
-      const at = GARDEN_TEE_SPOT;
-      drawables.push({
-        y: at.y,
-        draw: () => {
-          const s = camera.worldToScreen(at.x * TILE_SIZE, at.y * TILE_SIZE);
-          drawGardenTee(this.ctx, s.x, s.y, TILE_SIZE * camera.zoom, now);
-        },
-      });
-    }
     for (const tp of TOOL_PICKUPS) {
       if (state.tools[tp.tool] || !inView(tp.x, tp.y)) continue;
       drawables.push({ y: tp.y + 0.5, draw: () => this.drawLanternPickup(camera, tp.x + 0.5, tp.y + 0.5, now) });
     }
-    for (const r of Object.values(state.regions)) {
-      if (!r || !inView(r.x, r.y)) continue;
-      drawables.push({ y: r.y, draw: () => this.drawPlaque(camera, r.x, r.y, r.name) });
-    }
-    if (inView(stall.x, stall.y, 4)) {
-      const stallRot = state.stall.rot ?? 0;
-      drawables.push({
-        y: stall.y + 0.8,
-        draw: () => {
-          // Turned round, the stall is mirrored — all but its sign, which still reads the right way.
-          if (!stallRot) return this.drawMarketStall(camera, state, now, stall);
-          const c = camera.worldToScreen((stall.x + stall.w / 2) * TILE_SIZE, (stall.y + stall.h / 2) * TILE_SIZE);
-          this.withTurn(c.x, c.y, 'mirror', stallRot, () => this.drawMarketStall(camera, state, now, stall, false));
-          const tile = TILE_SIZE * camera.zoom;
-          const tl = camera.worldToScreen(stall.x * TILE_SIZE, stall.y * TILE_SIZE);
-          drawMarketSign(this.ctx, tl.x + (stall.w * tile) / 2, tl.y - tile * 0.62 - tile * 0.3, stall.w * tile + tile * 0.1, tile);
-        },
-      });
-    }
-    this.foxtail.collect(this.ctx, camera, extras.foxtail?.standing ?? state.foxtail, extras.foxtail?.rising ?? [], state.player, now, this.dpr, inView, drawables);
+    this.foxtail.collect(() => this.ctx, camera, [], extras.foxtail?.rising ?? [], state.player, now, this.dpr, inView, drawables);
     if (state.fox.visible && !state.player.inGreenhouse) {
       const fade = foxFade(state);
-      drawables.push({ y: state.fox.y, draw: () => this.atScale(camera, state.fox.x, state.fox.y, CHARACTER_SCALE.fox, () => drawFoxArt(this.ctx, camera, state.fox, now, fade)) });
+      drawables.push({ y: state.fox.y, id: 'fox', draw: () => this.atScale(camera, state.fox.x, state.fox.y, CHARACTER_SCALE.fox, () => drawFoxArt(this.ctx, camera, state.fox, now, fade)) });
     }
     for (const f of state.foxFinds) {
       if (!inView(f.x, f.y)) continue;
@@ -919,22 +896,24 @@ export class Renderer {
     }
     // Riding in the truck, Scout is drawn with it, in the back.
     const scoutRiding = !!state.truck && !!state.player.riding;
-    if (!scoutRiding) drawables.push({ y: state.scout.y, draw: () => this.atScale(camera, state.scout.x, state.scout.y, CHARACTER_SCALE.scout, () => this.drawScout(camera, state.scout, now)) });
+    if (!scoutRiding) drawables.push({ y: state.scout.y, id: 'scout', draw: () => this.atScale(camera, state.scout.x, state.scout.y, CHARACTER_SCALE.scout, () => this.drawScout(camera, state.scout, now)) });
     const moving = Math.hypot(state.player.x - this.lastEllenX, state.player.y - this.lastEllenY) > 0.001;
     this.lastEllenX = state.player.x;
     this.lastEllenY = state.player.y;
     const held = extras.held ?? null;
+    const brushing = clumps.some(([x, y]) => Math.abs(x - state.player.x) < 1 && Math.abs(y - state.player.y) < BRUSHING_REACH);
     if (extras.kiss && state.scott.zone !== 'greenhouse') {
       const kiss = extras.kiss;
-      drawables.push({ y: state.player.y, draw: () => this.drawKiss(camera, state, kiss, now) });
+      drawables.push({ y: state.player.y, id: 'ellen', reach: brushing ? BRUSHING_REACH : 0, draw: () => this.drawKiss(camera, state, kiss, now) });
     } else {
       if (state.scott.zone !== 'greenhouse' && state.scott.activity !== 'driving') {
-        drawables.push({ y: state.scott.y, draw: () => this.atScale(camera, state.scott.x, state.scott.y, CHARACTER_SCALE.scott, () => this.drawScott(camera, state.scott, now, scottHasJoint(state))) });
+        drawables.push({ y: state.scott.y, id: 'scott', draw: () => this.atScale(camera, state.scott.x, state.scott.y, CHARACTER_SCALE.scott, () => this.drawScott(camera, state.scott, now, scottHasJoint(state))) });
       }
       if (state.truck && state.player.riding) {
         const t = state.truck;
         drawables.push({
           y: state.player.y + 0.05,
+          id: 'ellen',
           draw: () => {
             // Head-on, she's behind the cab; otherwise he stands in the bed, legs hidden by its sides.
             if (t.facing === 'down') this.drawScoutInBed(camera, t, now, moving);
@@ -943,20 +922,27 @@ export class Renderer {
           },
         });
       } else {
-        drawables.push({ y: state.player.y, draw: () => this.atScale(camera, state.player.x, state.player.y, CHARACTER_SCALE.ellen, () => this.drawEllen(camera, state.player.x, state.player.y, held && !moving ? 'down' : state.player.facing, now, moving, crouching && !held, held)) });
+        drawables.push({ y: state.player.y, id: 'ellen', reach: brushing ? BRUSHING_REACH : 0, draw: () => this.atScale(camera, state.player.x, state.player.y, CHARACTER_SCALE.ellen, () => this.drawEllen(camera, state.player.x, state.player.y, held && !moving ? 'down' : state.player.facing, now, moving, crouching && !held, held)) });
       }
     }
     // The truck, parked — or out on the road with Scott at the wheel.
     if (state.truck && !state.player.riding && inView(state.truck.x, state.truck.y, 3)) {
       const t = state.truck;
       const scottAtWheel = state.scott.activity === 'driving';
-      drawables.push({ y: t.y + 0.05, draw: () => this.drawTruck(camera, t, now, scottAtWheel, scottAtWheel, scottAtWheel ? 'scott' : 'ellen') });
+      drawables.push({ y: t.y + 0.05, id: 'truck', draw: () => this.drawTruck(camera, t, now, scottAtWheel, scottAtWheel, scottAtWheel ? 'scott' : 'ellen') });
     }
     if (oct) this.octoberDrawables(camera, state, oct, drawables, inView, now);
-    drawables.sort((a, b) => a.y - b.y);
-    for (const d of drawables) {
-      d.draw();
-      yield;
+    // Not while a plant's being moved: it must be in its new place the moment it's let go.
+    if (this.plateDensity === null && tools.kind === 'plant') this.canopy.drop();
+    const canopy = this.plateDensity === null && tools.kind !== 'plant' ? this.canopyFor(camera, state, lush, now, plants, stills, standing, drawables, clumps, standingDecor, yard ? null : stall) : null;
+    if (canopy) this.drawInLayers(canopy, camera, stills, drawables, clumps, state, now, inView);
+    else {
+      drawables.push(...stills);
+      drawables.sort(byDepth);
+      for (const d of drawables) {
+        d.draw();
+        yield;
+      }
     }
     if (oct) {
       for (const e of oct.events) {
@@ -1020,6 +1006,152 @@ export class Renderer {
     this.drawFade(extras.fade);
   }
 
+  /** The player's own plants, where they stand. */
+  private collectPlants(camera: Camera, state: GameState, lush: LushField | null, now: number, movingId: string | null, inView: InView, out: Drawable[], planted?: Set<number>) {
+    for (const p of Object.values(state.plants)) {
+      if (p.location.kind !== 'wild' || !inView(p.location.x, p.location.y, 3) || p.id === movingId) continue;
+      const loc = p.location;
+      const lushHere = lush ? Math.min(1, lush.lush[Math.floor(loc.y) * GRID_W + Math.floor(loc.x)] / 0.9) : 0;
+      if (drawnAsCarpet(p, lushHere)) continue;
+      planted?.add(Math.floor(loc.y) * GRID_W + Math.floor(loc.x));
+      out.push({ y: loc.y, draw: () => this.drawWildPlant(camera, state, p, loc.x, loc.y, now) });
+    }
+  }
+
+  /** What else has its place and keeps it: bridge rails, wild patches, plaques, the first tee, and the foxtail. */
+  private collectFixtures(camera: Camera, state: GameState, clumps: readonly FoxtailClump[], now: number, inView: InView, out: Drawable[]) {
+    const sun = this.sun;
+    const first = out.length;
+    for (const r of BRIDGES) {
+      if (inView(r.x + r.w / 2, r.y + r.h, 4)) out.push({ y: r.y + r.h + 0.04, draw: () => drawBridgeRail(this.ctx, camera, r, true, sun) });
+    }
+    for (const spot of DISCOVERY_SPOTS) {
+      if (!inView(spot.x, spot.y)) continue;
+      out.push({ y: spot.y + 0.5, draw: () => this.drawSpot(camera, state, spot, now) });
+    }
+    // The first tee of Scott's garden course, under the oaks.
+    if (inView(GARDEN_TEE_SPOT.x, GARDEN_TEE_SPOT.y, 2)) {
+      const at = GARDEN_TEE_SPOT;
+      out.push({
+        y: at.y,
+        draw: () => {
+          const s = camera.worldToScreen(at.x * TILE_SIZE, at.y * TILE_SIZE);
+          drawGardenTee(this.ctx, s.x, s.y, TILE_SIZE * camera.zoom, now);
+        },
+      });
+    }
+    for (const r of Object.values(state.regions)) {
+      if (!r || !inView(r.x, r.y)) continue;
+      out.push({ y: r.y, draw: () => this.drawPlaque(camera, r.x, r.y, r.name) });
+    }
+    this.foxtail.collect(() => this.ctx, camera, clumps, [], state.player, now, this.dpr, inView, out);
+    for (let i = first; i < out.length; i++) out[i].roomy = true;
+  }
+
+  /** Garden pieces, and the stall if it's given. */
+  private collectYard(camera: Camera, state: GameState, decor: readonly PlacedDecor[], stall: Rect | null, now: number, inView: InView, out: Drawable[]) {
+    for (const d of decor) {
+      if (!inView(d.x, d.y)) continue;
+      // A trellis stands just behind whatever is climbing it.
+      out.push({ y: d.decorId === 'gardenTrellis' ? d.y - 0.1 : d.y, roomy: true, draw: () => this.turnDecor(camera, d, (p) => this.drawDecor(camera, p, state, now)) });
+    }
+    if (!stall || !inView(stall.x, stall.y, 4)) return;
+    const stallRot = state.stall.rot ?? 0;
+    out.push({
+      y: stall.y + 0.8,
+      roomy: true,
+      draw: () => {
+        // Turned round, the stall is mirrored — all but its sign, which still reads the right way.
+        if (!stallRot) return this.drawMarketStall(camera, state, now, stall);
+        const c = camera.worldToScreen((stall.x + stall.w / 2) * TILE_SIZE, (stall.y + stall.h / 2) * TILE_SIZE);
+        this.withTurn(c.x, c.y, 'mirror', stallRot, () => this.drawMarketStall(camera, state, now, stall, false));
+        const tile = TILE_SIZE * camera.zoom;
+        const tl = camera.worldToScreen(stall.x * TILE_SIZE, stall.y * TILE_SIZE);
+        drawMarketSign(this.ctx, tl.x + (stall.w * tile) / 2, tl.y - tile * 0.62 - tile * 0.3, stall.w * tile + tile * 0.1, tile);
+      },
+    });
+  }
+
+  private canopy = new Canopy();
+  /** The layer being painted just now, told how far up and down it's been painted. */
+  private painting: CanopyLayer | null = null;
+
+  private painted = false;
+
+  private touch(top: number, bottom: number) {
+    if (!this.painting) return;
+    this.painted = true;
+    this.painting.top = Math.min(this.painting.top, top);
+    this.painting.bottom = Math.max(this.painting.bottom, bottom);
+  }
+
+  /** The standing garden in layers, with this frame's share of the next ones painted; null if it's to be drawn outright. */
+  private canopyFor(camera: Camera, state: GameState, lush: LushField | null, now: number, plants: number, stills: Drawable[], standing: { o: Obstacle; look: Standing }[], movers: Drawable[], clumps: readonly FoxtailClump[], decor: readonly PlacedDecor[], stall: Rect | null): CanopySet | null {
+    let things: Drawable[] = [];
+    return this.canopy.frame({
+      camera,
+      dpr: this.dpr,
+      key: `${camera.zoom}|${camera.viewW}|${camera.viewH}|${this.dpr}|${this.october ? 1 : 0}`,
+      now,
+      ground: this.groundCache && { x: this.groundCache.camX, y: this.groundCache.camY },
+      plants,
+      movers,
+      plan: (at, most) => ({ bands: planBands(at, stills.map((s) => s.y), most), clumps: clumps.length }),
+      paint: (set, seenAt) => {
+        const wide = set.camera;
+        const b = wide.getViewportTileBounds();
+        const inView: InView = (x, y, pad = 2) => x > b.minX - pad && x < b.maxX + pad && y > b.minY - pad && y < b.maxY + pad;
+        this.collectPlants(wide, state, lush, seenAt, null, inView, things);
+        for (const { o, look } of standing) {
+          const lushHere = lush ? lush.lush[o.y * GRID_W + o.x] : 0;
+          things.push({ y: look.y, draw: () => this.drawObstacle(wide, o, lushHere, seenAt, look) });
+        }
+        this.collectFixtures(wide, state, clumps.slice(0, set.clumps), seenAt, inView, things);
+        this.collectYard(wide, state, decor, stall, seenAt, inView, things);
+        things = things.filter((d) => bandAt(set.bands, d.y) < 0).sort(byDepth);
+        return this.paintLayers(set, things);
+      },
+    });
+  }
+
+  private *paintLayers(set: CanopySet, things: Drawable[]): Generator<void, void> {
+    const { zoom, viewH } = set.camera;
+    const tile = TILE_SIZE * zoom;
+    for (const d of things) {
+      const layer = set.layers[layerAt(set.bands, d.y)];
+      const screen = this.ctx;
+      this.ctx = layer.ctx;
+      this.painting = layer;
+      const s = set.camera.worldToScreen(0, d.y * TILE_SIZE);
+      if (d.roomy) this.touch(Math.max(0, s.y - tile * 4), Math.min(viewH, s.y + tile * 2));
+      try {
+        d.draw();
+      } finally {
+        this.ctx = screen;
+        this.painting = null;
+      }
+      if (this.painted) yield;
+      this.painted = false;
+    }
+  }
+
+  /** The scene from its layers: each one laid down, then whatever moves in front of it, and what stands right by that. */
+  private drawInLayers(set: CanopySet, camera: Camera, stills: Drawable[], movers: Drawable[], clumps: readonly FoxtailClump[], state: GameState, now: number, inView: InView) {
+    // What's drawn on top of each layer.
+    const live: Drawable[][] = set.layers.map(() => []);
+    for (const d of stills) {
+      const i = bandAt(set.bands, d.y);
+      if (i >= 0) live[i].push(d);
+    }
+    // Foxtail that's come up since they were painted.
+    if (clumps.length > set.clumps) this.foxtail.collect(() => this.ctx, camera, clumps.slice(set.clumps).filter(([, y]) => bandAt(set.bands, y) < 0), [], state.player, now, this.dpr, inView, movers);
+    for (const d of movers) live[nearestBand(set.bands, d.y)].push(d);
+    set.layers.forEach((l, i) => {
+      showLayer(this.ctx, set, l, camera, this.dpr);
+      for (const d of live[i].sort(byDepth)) d.draw();
+    });
+  }
+
   /** What's in the air: the butterflies and bees, whatever's drifting, and the weather. */
   drawAir(camera: Camera, state: GameState, now: number) {
     const zone = zoneAt(Math.floor(state.player.x), Math.floor(state.player.y));
@@ -1030,7 +1162,7 @@ export class Renderer {
   }
 
   /** October's things that stand in the scene, sorted in with everything else. */
-  private octoberDrawables(camera: Camera, state: GameState, oct: OctoberView, drawables: { y: number; draw: () => void }[], inView: (x: number, y: number, pad?: number) => boolean, now: number) {
+  private octoberDrawables(camera: Camera, state: GameState, oct: OctoberView, drawables: Drawable[], inView: (x: number, y: number, pad?: number) => boolean, now: number) {
     const ctx = this.ctx;
     const tile = TILE_SIZE * camera.zoom;
     const lit = lanternsLit(oct.darkness);
@@ -1578,6 +1710,7 @@ export class Renderer {
         const give = o.kind === 'rock' ? 0 : o.kind === 'tree' ? 0.012 : o.kind === 'bush' ? 0.014 : 0.06;
         const bend = gust * give * (1 + Math.max(0, this.rainMix) * 1.4);
         const t = tile * look.size;
+        this.touch(s.y - Math.max(sprite.oy * t, tile), s.y + Math.max((sprite.h - sprite.oy) * t, tile));
         ctx.save();
         ctx.transform(look.flip ? -1 : 1, 0, -bend, 1, s.x, s.y);
         ctx.globalAlpha = look.alpha;
@@ -1665,6 +1798,7 @@ export class Renderer {
       ctx.fillStyle = 'rgba(10,24,8,0.22)';
       return;
     }
+    this.touch(s.y - Math.max(sprite?.oy ?? 0, tile * 1.3 * look.size), s.y + Math.max(sprite ? sprite.h - sprite.oy + tile * 0.05 : 0, spread, tile * 0.6));
     // A plant in a garden bed keeps its shade on the soil, but its leaves
     // reach out over the edging as far as they grow: never cut off short.
     const bedId = p.location.kind === 'wild' ? p.location.bedId : undefined;
@@ -4834,6 +4968,7 @@ export class Renderer {
 
   renderIndoor(camera: Camera, state: GameState, now: number, crouching = false, extras: SceneExtras = NO_EXTRAS) {
     const { ctx } = this;
+    if (this.plateDensity === null) this.canopy.rest();
     this.clear('#0b1b19');
     const tile = TILE_SIZE * camera.zoom;
     this.sprites.beginFrame();
@@ -4884,7 +5019,7 @@ export class Renderer {
       this.room.drawStandingShade(ctx, a.x, a.y, fp.w * tile, fp.h * tile, 0.5);
     }
 
-    const drawables: { y: number; draw: () => void }[] = [];
+    const drawables: Drawable[] = [];
     const hanging: { piece: PlacedFurniture; slot: DisplaySlot }[] = [];
     // The sun room's stacked junk stands up, so it sorts with everyone else.
     if (!state.owned.includes('sunRoom')) {

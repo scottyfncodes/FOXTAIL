@@ -160,9 +160,9 @@ export class FoxtailArt {
     ctx.restore();
   }
 
-  /** Every clump in sight, sorted in with everything else that stands. */
+  /** Every clump in sight, sorted in with everything else that stands. `ctx` is asked for as each is drawn: it may be a layer's. */
   collect(
-    ctx: Ctx,
+    ctx: () => Ctx,
     camera: Camera,
     kept: readonly FoxtailClump[],
     rising: readonly RisingFoxtail[],
@@ -173,10 +173,10 @@ export class FoxtailArt {
     drawables: { y: number; draw: () => void }[]
   ) {
     for (const [x, y, seed] of kept) {
-      if (inView(x, y)) drawables.push({ y, draw: () => this.draw(ctx, camera, x, y, seed, 1, now, near, dpr) });
+      if (inView(x, y)) drawables.push({ y, draw: () => this.draw(ctx(), camera, x, y, seed, 1, now, near, dpr) });
     }
     for (const c of rising) {
-      if (inView(c.x, c.y)) drawables.push({ y: c.y, draw: () => this.draw(ctx, camera, c.x, c.y, c.seed, risen(c, now), now, near, dpr) });
+      if (inView(c.x, c.y)) drawables.push({ y: c.y, draw: () => this.draw(ctx(), camera, c.x, c.y, c.seed, risen(c, now), now, near, dpr) });
     }
   }
 }
