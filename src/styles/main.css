@@ -817,9 +817,16 @@ button {
   order: 5;
   flex-grow: 1;
 }
+.start-overlay.going {
+  pointer-events: none;
+}
+.start-overlay.going .start-card,
+.start-overlay.going .start-foot {
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
 .start-overlay.leaving {
   opacity: 0;
-  pointer-events: none;
 }
 .start-sky,
 .start-fireflies {

@@ -111,8 +111,12 @@ export function titanChance(defId: string): number {
 
 /** This plant's own fixed roll (0…1) against its species' Titan chance. */
 export function titanRoll(p: Pick<OwnedPlant, 'id' | 'seed'>): number {
-  return mulberry32(hashString(`${p.id}:${p.seed}:titan`))();
+  let roll = titanRolls.get(p);
+  if (roll === undefined) titanRolls.set(p, (roll = mulberry32(hashString(`${p.id}:${p.seed}:titan`))()));
+  return roll;
 }
+/** Asked of every grown plant, every frame: worked out once each. */
+const titanRolls = new WeakMap<object, number>();
 
 /** Whether this plant was born with it in it: planted out, in its own country, a lucky roll. */
 export function titanEligible(p: OwnedPlant): boolean {
@@ -138,14 +142,14 @@ export function plantSf(p: Pick<OwnedPlant, 'growth' | 'titanAt'>): number {
  * Turns every plant that's ready into a Titan, and returns their ids.
  * Deterministic: the same garden gives the same Titans.
  */
-export function checkTitans(state: GameState): string[] {
+export function checkTitans(state: GameState, plants: readonly OwnedPlant[] = Object.values(state.plants)): string[] {
   const out: string[] = [];
   let grid: SpatialGrid<OwnedPlant> | null = null;
-  for (const p of Object.values(state.plants)) {
-    if (p.titanAt !== undefined || p.location.kind !== 'wild' || maturity(p.growth) < TITAN_READY || !titanEligible(p)) continue;
+  for (const p of plants) {
+    if (p.titanAt !== undefined || p.growth < STAGE_AT.specimen || p.location.kind !== 'wild' || maturity(p.growth) < TITAN_READY || !titanEligible(p)) continue;
     if (!grid) {
       grid = new SpatialGrid<OwnedPlant>(4);
-      for (const o of Object.values(state.plants)) if (o.titanAt !== undefined && o.location.kind === 'wild') grid.insert(o.location.x, o.location.y, o);
+      for (const o of plants) if (o.titanAt !== undefined && o.location.kind === 'wild') grid.insert(o.location.x, o.location.y, o);
     }
     const { x, y } = p.location;
     let crowded = false;
@@ -201,17 +205,11 @@ export function isRooted(growth: number): boolean {
 /** Plants in a garden bed grow a little faster. */
 export const BED_GROWTH_BOOST = 1.15;
 
-/** Lookups shared by every plant in one growth tick, so they're built once. */
-export interface GrowthContext {
-  furniture: Map<string, PlacedFurniture>;
-}
-
-export function growthContext(state: GameState): GrowthContext {
-  return { furniture: new Map(allFurniture(state).map((f) => [f.id, f])) };
-}
+/** How fast each plant grows, for as long as nothing's moved or bought: kept through one stretch of growing. */
+export type GrowthRates = Map<OwnedPlant, number>;
 
 /** Growth per game-minute for this plant where it currently lives. */
-export function growthMultiplier(state: GameState, plant: OwnedPlant, ctx?: GrowthContext): number {
+export function growthMultiplier(state: GameState, plant: OwnedPlant): number {
   const def = PLANTS[plant.defId];
   if (!def) return 0;
   let m = def.growthRate;
@@ -228,7 +226,6 @@ export function growthMultiplier(state: GameState, plant: OwnedPlant, ctx?: Grow
   } else {
     if (state.owned.includes('roofLights')) m *= 2;
     else if (state.owned.includes('growLights')) m *= 1.5;
-    void ctx;
   }
   return m;
 }
@@ -248,15 +245,21 @@ export interface StageUp {
 }
 
 /** Advances every owned plant by `minutes` of game time. Nothing ever dies or shrinks. */
-export function tickGrowth(state: GameState, minutes: number, only?: (plant: OwnedPlant) => boolean): StageUp[] {
+export function tickGrowth(state: GameState, minutes: number, only?: (plant: OwnedPlant) => boolean, plants: readonly OwnedPlant[] = Object.values(state.plants), rates?: GrowthRates): StageUp[] {
   const ups: StageUp[] = [];
   if (minutes <= 0) return ups;
-  const ctx = growthContext(state);
-  for (const plant of Object.values(state.plants)) {
+  for (const plant of plants) {
     if (only && !only(plant)) continue;
-    const before = stageIndexOf(plant.growth);
-    const grown = plant.growth + minutes * growthMultiplier(state, plant, ctx);
-    plant.growth = grown;
+    let rate = rates?.get(plant);
+    if (rate === undefined) {
+      rate = growthMultiplier(state, plant);
+      rates?.set(plant, rate);
+    }
+    // A specimen has no further stage to reach: it only fills out.
+    const from = plant.growth;
+    plant.growth = from + minutes * rate;
+    if (from >= STAGE_AT.specimen) continue;
+    const before = stageIndexOf(from);
     const after = stageIndexOf(plant.growth);
     if (after !== before) ups.push({ plantId: plant.id, from: STAGES[before], to: STAGES[after] });
   }

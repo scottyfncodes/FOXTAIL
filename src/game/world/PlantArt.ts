@@ -3826,7 +3826,74 @@ export interface PlantSprite {
   h: number;
 }
 
+/** Plants are measured at this many pixels a tile: enough to find their edges by, and cheap to read back. */
+const MEASURE_UNIT = 11;
+/** Room left round what was measured, in measuring pixels: for edges too faint to have shown up so small, and lines that are never drawn thinner than a pixel. */
+const MEASURE_ROOM = 1.5;
+
+/**
+ * Finds how far a plant actually reaches each way from its base, in tiles.
+ * The extents above are a promise that nothing is ever cut off, so they're
+ * generous: most plants fill about a fifth of theirs, and blending the empty
+ * rest, a couple of hundred times a frame, is what made a grown valley slow.
+ * Each is measured once, small, and that does for every zoom. Null if it
+ * can't be told (no canvas to read), and then the whole extent is used.
+ */
+class PlantMeasure {
+  private ctx: CanvasRenderingContext2D | null | undefined;
+  private known = new Map<string, Reach | null>();
+
+  reach(key: string, w: number, h: number, ox: number, oy: number, unit: number, paint: (g: CanvasRenderingContext2D) => void): Reach | null {
+    let r = this.known.get(key);
+    if (r === undefined) this.known.set(key, (r = this.measure(w, h, ox, oy, MEASURE_UNIT / unit, paint)));
+    return r;
+  }
+
+  private measure(w: number, h: number, ox: number, oy: number, scale: number, paint: (g: CanvasRenderingContext2D) => void): Reach | null {
+    if (this.ctx === undefined) this.ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    const g = this.ctx;
+    if (!g || typeof g.getImageData !== 'function') return null;
+    const mw = Math.ceil(w * scale);
+    const mh = Math.ceil(h * scale);
+    const c = g.canvas;
+    if (c.width < mw) c.width = mw;
+    if (c.height < mh) c.height = mh;
+    g.save();
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, c.width, c.height);
+    g.setTransform(scale, 0, 0, scale, ox * scale, oy * scale);
+    paint(g);
+    g.restore();
+    const data = g.getImageData(0, 0, mw, mh)?.data;
+    if (!data) return null;
+    let x0 = mw;
+    let y0 = mh;
+    let x1 = -1;
+    let y1 = -1;
+    for (let y = 0; y < mh; y++) {
+      for (let x = 0; x < mw; x++) {
+        if (data[(y * mw + x) * 4 + 3] === 0) continue;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+    if (x1 < 0) return null;
+    const tiles = (px: number) => (px + MEASURE_ROOM) / MEASURE_UNIT;
+    return { left: tiles(ox * scale - x0), right: tiles(x1 + 1 - ox * scale), up: tiles(oy * scale - y0), down: tiles(y1 + 1 - oy * scale) };
+  }
+}
+
+interface Reach {
+  left: number;
+  right: number;
+  up: number;
+  down: number;
+}
+
 export class PlantSpriteCache {
+  private measure = new PlantMeasure();
   private map = new Map<string, PlantSprite>();
   /** The last sprite built for each plant at any zoom: stands in, scaled, while a new size is built. */
   private anySize = new Map<string, { sprite: PlantSprite; unit: number }>();
@@ -3871,17 +3938,23 @@ export class PlantSpriteCache {
     const S = unitB * look.size * plantScale(def.form, sfB, mode) * 0.62;
     const e = extentFor(def.form, mode, sfB);
     const pad = 4;
-    const w = Math.ceil(S * e.w * 2 + pad * 2);
-    const h = Math.ceil(S * (e.up + e.down) + pad * 2);
-    const ox = w / 2;
-    const oy = S * e.up + pad;
+    const fullW = Math.ceil(S * e.w * 2 + pad * 2);
+    const fullH = Math.ceil(S * (e.up + e.down) + pad * 2);
+    const paint = (g: CanvasRenderingContext2D) => paintPlant(g, defId, variantId, sfB, seedB + 1, unitB, mode);
+    const fullOx = fullW / 2;
+    const fullOy = S * e.up + pad;
+    const r = this.measure.reach(sizeless, fullW, fullH, fullOx, fullOy, unitB, paint);
+    const ox = r ? Math.min(fullOx, Math.ceil(r.left * unitB)) : fullOx;
+    const oy = r ? Math.min(fullOy, Math.ceil(r.up * unitB)) : fullOy;
+    const w = r ? Math.ceil(ox + Math.min(fullW - fullOx, r.right * unitB)) : fullW;
+    const h = r ? Math.ceil(oy + Math.min(fullH - fullOy, r.down * unitB)) : fullH;
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.ceil(w * scale));
     canvas.height = Math.max(1, Math.ceil(h * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.setTransform(scale, 0, 0, scale, ox * scale, oy * scale);
-    paintPlant(ctx, defId, variantId, sfB, seedB + 1, unitB, mode);
+    paint(ctx);
     const sprite: PlantSprite = { canvas, ox, oy, w, h };
     this.map.set(key, sprite);
     this.anySize.set(sizeless, { sprite, unit: unitB });
@@ -3891,6 +3964,8 @@ export class PlantSpriteCache {
       const old = this.map.get(oldest)!;
       this.pixels -= old.canvas.width * old.canvas.height;
       this.map.delete(oldest);
+      // Phones count a canvas against the page until it's collected: hand its pixels back now.
+      old.canvas.width = 0;
       // Let the stand-in go too, if it was this one (key minus its size field).
       const parts = oldest.split('|');
       parts.splice(4, 1);
