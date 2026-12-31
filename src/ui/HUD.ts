@@ -294,6 +294,7 @@ export class HUD {
     setAttr(this.toolBtn, 'aria-label', tools ? 'Stop' : state.player.inGreenhouse ? 'Arrange the house' : 'Garden');
     if (state.player.inGreenhouse && this.landMenuOpen) this.setLandMenu(false);
     this.root.classList.toggle('tool-active', tools);
+    this.root.classList.toggle('looking-out', this.game.lookingOut);
     this.root.classList.toggle('arrange-active', this.game.tools.mode.kind === 'arrange' || this.game.tools.mode.kind === 'yard');
     this.modeBar.update();
     const night = isNight(state.clock.totalMinutes);

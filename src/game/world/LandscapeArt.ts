@@ -552,8 +552,10 @@ export function drawFox(ctx: Ctx, camera: Camera, fox: FoxState, now: number, fa
   const s = camera.worldToScreen(fox.x * TILE_SIZE, fox.y * TILE_SIZE);
   const dir = fox.facing === 'left' ? -1 : 1;
   const running = fox.behavior === 'fleeing';
-  const trotting = fox.behavior === 'leading';
-  const looking = fox.behavior === 'lookingBack' || fox.behavior === 'paused';
+  // On its way somewhere, but stopped to let you catch up.
+  const waiting = fox.behavior === 'leading' && (fox.stillFor ?? 0) > 0;
+  const trotting = fox.behavior === 'leading' && !waiting;
+  const looking = waiting || fox.behavior === 'lookingBack' || fox.behavior === 'paused' || fox.behavior === 'vanishing';
   const gait = running ? now * 0.028 : trotting ? now * 0.016 : 0;
   const bob = running ? Math.abs(Math.sin(gait)) * -tile * 0.05 : trotting ? Math.abs(Math.sin(gait)) * -tile * 0.025 : Math.sin(now * 0.002) * tile * 0.006;
   ctx.save();

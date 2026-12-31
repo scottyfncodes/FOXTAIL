@@ -106,6 +106,15 @@ button {
   --safe-left: env(safe-area-inset-left, 0px);
 }
 
+/* Home after a while, looking out over the valley: nothing in front of it. */
+.hud > * {
+  transition: opacity 0.5s ease;
+}
+.hud.looking-out > *,
+.hud.looking-out > .interaction-prompt.visible {
+  opacity: 0;
+}
+
 .hud-top {
   position: absolute;
   top: calc(var(--safe-top) + 8px);

@@ -1,6 +1,7 @@
 import type { Facing, ScoutState } from '../state';
 import { interiorWaypoint } from '../data/interior';
 import { overlandWaypoint } from '../data/worldMap';
+import { towardEdge, type Sight } from './fox';
 
 // Scout trails just behind and to the side of Ellen (a real walking-companion
 // offset, not stacked on top of her), catching up briskly when she falls far
@@ -54,6 +55,8 @@ export interface ScoutTickContext {
   nearbyFrog?: { x: number; y: number; seed: number } | null;
   /** Where the frog she's after is now, or null once it's gone. */
   chasedFrog?: { x: number; y: number } | null;
+  /** What the screen shows around Ellen: leading her somewhere, Scout never runs on out of it. */
+  sight?: Sight;
 }
 
 /** Chance, when she's settled and a frog's in sight, that she goes after it. */
@@ -84,6 +87,12 @@ function tickLead(scout: ScoutState, ctx: ScoutTickContext): void {
   const stand = { x: to.x - 0.55, y: to.y + 0.1 };
   const d = dist(scout.x, scout.y, stand.x, stand.y);
   if (d > 0.08) {
+    if (ctx.sight && towardEdge(ctx.sight, scout.x - ctx.playerX, scout.y - ctx.playerY) > 0.9) {
+      // Any further and Ellen couldn't see which way she went: she waits, looking back.
+      scout.behavior = 'idleLook';
+      scout.facing = facingToward(ctx.playerX - scout.x, ctx.playerY - scout.y);
+      return;
+    }
     scout.behavior = 'leading';
     // Round the house and over a bridge, like anyone else on foot.
     const wp = overlandWaypoint(scout.x, scout.y, stand.x, stand.y);

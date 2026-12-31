@@ -204,7 +204,14 @@ grow in patches all over it.
   from then on, and Scott takes to walking out there in the evening. If
   the fox ever shows you its den, it's wherever the valley has grown
   thickest. Ranger, for his part, won't go near a carnivore.
-- **Follow the fox.** Sometimes it runs. Sometimes it's worth following.
+- **Follow the fox.** It's sitting there watching when you first step out,
+  and the first thing it does is trot over to the nearest patch and wait by
+  it for you. Later, it runs: never out of sight, whatever the size of your
+  screen, and it keeps stopping to look back. Where it runs, foxtail grass
+  comes up behind it. Follow it all the way and the grass stays in the valley
+  for good, a line of plumes from where it first looked at you to where it
+  slipped away; lose it, and the grass goes too. (Nothing says so, and
+  nothing counts them. Dig a bed or carve a path through and it's cleared.)
   A rare plant it shows you in one of its secret patches doesn't grow back
   there: after you've picked it, it turns up now and then in a different
   patch of the same region, never the same one twice running.
@@ -436,16 +443,21 @@ furniture and garden pieces). Esc also closes whatever panel is open. Progress a
   procedural: `PlantArt.ts` draws every species/variant at any growth stage and
   caches plants as sprites so a region with hundreds of plants stays fast.
 - `src/ui/` — HUD, basket, greenhouse, market and journal panels.
+- `src/game/systems/homecoming.ts` — coming back after a while: a look out over
+  the whole valley, down to where Ellen's standing, and one line about it. The
+  view is painted once (`Renderer.paintPlate`) and moved over, so it stays
+  smooth however much has grown.
 - `src/game/data/golfBalls.ts` — every kind of golf ball (add one with one line);
   `src/game/systems/golfBalls.ts` — finding them, counting them, the odds.
   Messages go through `src/game/systems/toasts.ts`, which sizes how long each
-  stays up by its significance and length, and keeps milestones from being
-  crowded out by routine feedback.
+  stays up by its significance and length, keeps milestones from being
+  crowded out by routine feedback, and has hints step aside for discoveries.
 - `src/game/engine/Tools.ts` — the touch-first placement state machine
   (plant, arrange, bed, path), driven in world coordinates.
 - `src/game/systems/landscape.ts` (beds, raised beds, paths, composting, precise planting,
   transplanting), `furniture.ts` (free indoor placement), `fox.ts` +
-  `foxFinds.ts` (trails and what's at the end), `spatial.ts` (spatial hash
+  `foxFinds.ts` (trails and what's at the end), `foxtail.ts` (the grass a
+  followed trail leaves, drawn by `world/FoxtailArt.ts`), `spatial.ts` (spatial hash
   for plant queries).
 - `src/game/systems/putting.ts` and `src/game/systems/minigames/` — the
   little games as pure, deterministic simulations (`puttingCourses.ts` lists

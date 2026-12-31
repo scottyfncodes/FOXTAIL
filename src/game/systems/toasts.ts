@@ -73,6 +73,12 @@ export interface ToastOptions {
   valid?: () => boolean;
   /** Called the moment it actually appears, so a one-time hint counts as seen only then. */
   onShown?: () => void;
+  /**
+   * Guidance: it gives way to news of the same weight. A discovery never
+   * waits behind a hint; the hint steps aside, and comes back after if it
+   * was hardly read and still applies.
+   */
+  yields?: boolean;
   /** Called if it's dropped unshown (gone stale, or no longer valid), so it may be raised again when it next applies. */
   onDropped?: () => void;
 }
@@ -84,6 +90,7 @@ interface Entry<T> {
   queuedAt: number;
   shownAt: number;
   expiresAt: number;
+  yields: boolean;
   valid?: () => boolean;
   onShown?: () => void;
   onDropped?: () => void;
@@ -104,7 +111,7 @@ export class ToastScheduler<T> {
   push(item: T, text: string, sig: Significance, now: number, opts: ToastOptions = {}) {
     // The same line again while it's still up or waiting is just noise.
     if (this.visible.some((e) => e.text === text) || this.queue.some((e) => e.text === text)) return;
-    this.queue.push({ item, text, sig, queuedAt: now, shownAt: 0, expiresAt: 0, valid: opts.valid, onShown: opts.onShown, onDropped: opts.onDropped });
+    this.queue.push({ item, text, sig, queuedAt: now, shownAt: 0, expiresAt: 0, yields: !!opts.yields, valid: opts.valid, onShown: opts.onShown, onDropped: opts.onDropped });
   }
 
   get showing(): readonly T[] {
@@ -130,21 +137,21 @@ export class ToastScheduler<T> {
     });
 
     while (this.queue.length > 0 && now >= this.holdUntil) {
-      // Highest significance first; among equals, first come first served.
+      // Highest significance first; among equals, news before guidance, then first come first served.
       let next = this.queue[0];
-      for (const e of this.queue) if (RANK[e.sig] > RANK[next.sig]) next = e;
+      for (const e of this.queue) if (RANK[e.sig] > RANK[next.sig] || (e.sig === next.sig && next.yields && !e.yields)) next = e;
 
       // A major moment gets the stage to itself for a beat.
       if (this.visible.some((e) => e.sig === 'major' && now - e.shownAt < MOMENT_MS)) break;
       if (next.sig === 'major') {
         // Clear the chatter; anything important already up may stay beside it.
         for (const e of [...this.visible]) if (RANK[e.sig] < RANK.important) this.remove(e, out);
-        if (this.visible.length >= this.maxVisible) break;
+        if (this.visible.length >= this.maxVisible && !this.giveWay(next, now, out)) break;
       } else if (this.visible.length >= this.maxVisible) {
         // Make room only by retiring something no more important than the newcomer.
         const victim = this.visible.find((e) => RANK[e.sig] <= Math.min(RANK[next.sig], RANK.normal));
-        if (!victim) break;
-        this.remove(victim, out);
+        if (victim) this.remove(victim, out);
+        else if (!this.giveWay(next, now, out)) break;
       }
 
       this.queue.splice(this.queue.indexOf(next), 1);
@@ -155,6 +162,16 @@ export class ToastScheduler<T> {
       next.onShown?.();
     }
     return out;
+  }
+
+  /** Retires a hint to make room for news at least as important. Returns whether there was one to retire. */
+  private giveWay(next: Entry<T>, now: number, out: ToastChanges<T>): boolean {
+    if (next.yields) return false;
+    const hint = this.visible.find((e) => e.yields && RANK[e.sig] <= RANK[next.sig]);
+    if (!hint) return false;
+    this.remove(hint, out);
+    if (now - hint.shownAt < (hint.expiresAt - hint.shownAt) / 2) this.queue.push({ ...hint, queuedAt: now });
+    return true;
   }
 
   private remove(e: Entry<T>, out: ToastChanges<T>) {

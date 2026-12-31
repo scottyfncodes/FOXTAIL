@@ -19,7 +19,7 @@ const LEGACY_KEYS = ['foxtrot-save-v3', 'foxtrot-save-v2', 'foxtrot-save-v1'];
 /** What a grow lamp cost, refunded for each one an older save still had. */
 export const GROW_LAMP_REFUND = 150;
 const STRUCT_FIELDS = ['stall', 'player', 'clock', 'weather', 'tools', 'fox', 'scout', 'scott', 'cat', 'market', 'foxLog', 'putting', 'commissions'] as const;
-const ARRAY_FIELDS = ['basket', 'owned', 'bought', 'decor', 'pondStock', 'koi', 'hints', 'furniture', 'seededFixtures', 'seenShop', 'gardenBeds', 'paths', 'clearings', 'clearedObstacles', 'foxFinds'] as const;
+const ARRAY_FIELDS = ['basket', 'owned', 'bought', 'decor', 'pondStock', 'koi', 'hints', 'furniture', 'seededFixtures', 'seenShop', 'gardenBeds', 'paths', 'clearings', 'clearedObstacles', 'foxFinds', 'foxtail'] as const;
 const RECORD_FIELDS = ['plants', 'collection', 'spots', 'decorStock', 'furnitureStock', 'curiosities', 'golfBalls', 'purchases', 'regions', 'regionTier', 'minigames', 'mysteries'] as const;
 
 /** Anything standing where the house now is gets moved out onto the lawn in front of it. */
@@ -190,6 +190,9 @@ export function migrateSave(raw: unknown): GameState | null {
     f.variantId = sp.variantId;
     delete f.curiosityId;
   }
+  state.foxtail = state.foxtail.filter((c) => Array.isArray(c) && c.length === 3 && c.every((n) => Number.isFinite(n)));
+  // A save from before foxtail came up behind the fox: whoever already knows the fox sees it happen on its next visit.
+  if (!('foxtail' in raw) && state.foxLog.sightings > 0) state.foxLog.trailOwed = true;
   state.golfBalls = migrateGolfBalls(state, fromVersion);
   for (const p of Object.values(state.plants)) {
     const loc = p.location;

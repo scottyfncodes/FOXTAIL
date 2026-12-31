@@ -196,3 +196,34 @@ describe('short screens: messages take turns instead of stacking over Ellen', ()
     expect(shown).toEqual(['moment']);
   });
 });
+
+describe('news and guidance', () => {
+  it('a discovery never waits behind a hint, even with room for only one message', () => {
+    const s = new ToastScheduler<string>();
+    s.maxVisible = 1;
+    s.push('hint', 'Someone has pinned a request on the board.', 'important', 0, { yields: true });
+    expect(s.tick(0).show).toEqual(['hint']);
+    s.push('find', 'New discovery: Pothos.', 'important', 500);
+    const r = s.tick(500);
+    expect(r.hide).toEqual(['hint']);
+    expect(r.show).toEqual(['find']);
+    // Barely read, it comes back once the news has been.
+    s.tick(6000);
+    expect(s.tick(6500).show).toEqual(['hint']);
+  });
+
+  it('a hint that no longer applies doesn’t come back, and hints never push each other off', () => {
+    const s = new ToastScheduler<string>();
+    s.maxVisible = 1;
+    let applies = true;
+    s.push('hint', 'Walk up and take a cutting.', 'important', 0, { yields: true, valid: () => applies });
+    s.tick(0);
+    s.push('other', 'Another hint.', 'important', 100, { yields: true });
+    expect(s.tick(100).show).toEqual([]);
+    s.push('find', 'New discovery: Fern.', 'important', 200);
+    expect(s.tick(200).show).toEqual(['find']);
+    applies = false;
+    s.tick(6000);
+    expect(s.tick(6500).show).toEqual(['other']);
+  });
+});

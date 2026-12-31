@@ -55,6 +55,8 @@ import { FURNITURE_DEFS } from '../data/furniture';
 import { allFurniture, footprint } from '../systems/furniture';
 import { catLift } from '../systems/cat';
 import { foxFade } from '../systems/fox';
+import type { RisingFoxtail } from '../systems/foxtail';
+import { FoxtailArt } from './FoxtailArt';
 import { isCouchNap, isCouchSpot } from '../data/scottSpots';
 import { PATH_WIDTH, bedCost, clearingSpecOf } from '../systems/landscape';
 import { dipAmount, smiling, DIP_END, type ChaseReaction } from '../systems/scott';
@@ -126,8 +128,20 @@ export interface SceneExtras {
   frogSplashes?: { x: number; y: number; start: number }[];
   /** Wild plants showing one of the last mysteries' clues after dark (plant id → how). */
   mysteryCues?: Map<string, 'star' | 'eclipse'>;
+  /** Foxtail coming up behind the fox as it runs (what's already there for good is in the save). */
+  foxtail?: readonly RisingFoxtail[];
+  /** Something she's never found before, held up overhead: 0 as she lifts it … 1 as it goes in the satchel. */
+  held?: HeldFind | null;
   /** New growth to mark with drifting motes the first time it's on screen (the renderer sets seenAt). */
   glints?: GrowthGlint[];
+}
+
+/** A new find, held up for a moment. */
+export interface HeldFind {
+  defId: string;
+  variantId: string;
+  seed: number;
+  t: number;
 }
 
 /** Where something has just grown: a seedling or a plant that grew a stage. */
@@ -600,6 +614,39 @@ export class Renderer {
 
   constructor(private ctx: CanvasRenderingContext2D) {}
 
+  /** Pixels to the CSS pixel while a plate is being painted; otherwise the screen's own. */
+  private plateDensity: number | null = null;
+
+  /**
+   * The scene painted once into a canvas of its own, for a camera that may
+   * see far more than the screen does. Everything is drawn in full, however
+   * long it takes, so it's for a single picture, never for every frame.
+   */
+  paintPlate(camera: Camera, density: number, state: GameState, obstacles: Obstacle[], now: number, lush: LushField | null, extras: SceneExtras): HTMLCanvasElement | null {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(camera.viewW * density);
+    canvas.height = Math.ceil(camera.viewH * density);
+    const g = canvas.getContext('2d');
+    if (!g) return null;
+    g.setTransform(density, 0, 0, density, 0, 0);
+    this.setWeather(state);
+    const screen = this.ctx;
+    const builds = this.sprites.maxBuildsPerFrame;
+    this.ctx = g;
+    this.plateDensity = density;
+    this.sprites.maxBuildsPerFrame = Infinity;
+    try {
+      this.renderOutdoor(camera, state, obstacles, now, false, lush, extras);
+    } finally {
+      this.ctx = screen;
+      this.plateDensity = null;
+      this.sprites.maxBuildsPerFrame = builds;
+      // Its ground was painted for a view this size: let it go rather than hold on to it.
+      this.groundCache = null;
+    }
+    return canvas;
+  }
+
   clear(color: string) {
     const { ctx } = this;
     ctx.fillStyle = color;
@@ -610,7 +657,7 @@ export class Renderer {
     const zoneHere = zoneAt(Math.floor(state.player.x), Math.floor(state.player.y));
     this.clear(ZONES[zoneHere].tint);
     this.sprites.beginFrame();
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = this.plateDensity ?? Math.min(window.devicePixelRatio || 1, 2);
     const bounds = camera.getViewportTileBounds();
     const inView = (x: number, y: number, pad = 2) => x > bounds.minX - pad && x < bounds.maxX + pad && y > bounds.minY - pad && y < bounds.maxY + pad;
 
@@ -811,6 +858,7 @@ export class Renderer {
         },
       });
     }
+    this.foxtail.collect(this.ctx, camera, state.foxtail, extras.foxtail ?? [], state.player, now, this.dpr, inView, drawables);
     if (state.fox.visible && !state.player.inGreenhouse) {
       const fade = foxFade(state);
       drawables.push({ y: state.fox.y, draw: () => this.atScale(camera, state.fox.x, state.fox.y, CHARACTER_SCALE.fox, () => drawFoxArt(this.ctx, camera, state.fox, now, fade)) });
@@ -861,6 +909,7 @@ export class Renderer {
     const moving = Math.hypot(state.player.x - this.lastEllenX, state.player.y - this.lastEllenY) > 0.001;
     this.lastEllenX = state.player.x;
     this.lastEllenY = state.player.y;
+    const held = extras.held ?? null;
     if (extras.kiss && state.scott.zone !== 'greenhouse') {
       const kiss = extras.kiss;
       drawables.push({ y: state.player.y, draw: () => this.drawKiss(camera, state, kiss, now) });
@@ -880,7 +929,7 @@ export class Renderer {
           },
         });
       } else {
-        drawables.push({ y: state.player.y, draw: () => this.atScale(camera, state.player.x, state.player.y, CHARACTER_SCALE.ellen, () => this.drawEllen(camera, state.player.x, state.player.y, state.player.facing, now, moving, crouching)) });
+        drawables.push({ y: state.player.y, draw: () => this.atScale(camera, state.player.x, state.player.y, CHARACTER_SCALE.ellen, () => this.drawEllen(camera, state.player.x, state.player.y, held && !moving ? 'down' : state.player.facing, now, moving, crouching && !held, held)) });
       }
     }
     // The truck, parked — or out on the road with Scott at the wheel.
@@ -917,10 +966,8 @@ export class Renderer {
     for (const f of extras.flourishes) drawFlourish(this.ctx, camera, f, nowMs);
     if (extras.glints?.length) this.drawGlints(camera, extras.glints, nowMs);
 
-    this.drawPollinators(camera, state, bounds, now);
-    this.drawAmbientParticles(camera, zoneHere, state.weather.condition, now);
-    if (oct) drawDriftingLeaves(this.ctx, camera, zoneHere, now, state.weather.condition === 'clear' ? 1 : 2);
-    this.drawWeatherOverlay(camera, state, now);
+    // A plate is a still: whatever flies, drifts or falls goes over it, moving, as it's shown.
+    if (this.plateDensity === null) this.drawAir(camera, state, now);
     if (!oct) {
       this.clouds.draw(this.ctx, camera, now, daylightFactor(gm) * (1 - Math.max(this.cloudMix, this.rainMix)));
       const at = camera.worldToScreen(state.player.x * TILE_SIZE, (state.player.y - 0.4) * TILE_SIZE);
@@ -954,6 +1001,15 @@ export class Renderer {
       }
     }
     this.drawFade(extras.fade);
+  }
+
+  /** What's in the air: the butterflies and bees, whatever's drifting, and the weather. */
+  drawAir(camera: Camera, state: GameState, now: number) {
+    const zone = zoneAt(Math.floor(state.player.x), Math.floor(state.player.y));
+    this.drawPollinators(camera, state, camera.getViewportTileBounds(), now);
+    this.drawAmbientParticles(camera, zone, state.weather.condition, now);
+    if (this.october) drawDriftingLeaves(this.ctx, camera, zone, now, state.weather.condition === 'clear' ? 1 : 2);
+    this.drawWeatherOverlay(camera, state, now);
   }
 
   /** October's things that stand in the scene, sorted in with everything else. */
@@ -1069,6 +1125,7 @@ export class Renderer {
    * its edge or anything it shows changes (zoom, the overgrowth, the look).
    */
   private groundCache: GroundCache | null = null;
+  private foxtail = new FoxtailArt();
 
   private drawGround(camera: Camera, bounds: TileBounds, now: number, lush: LushField | null) {
     const { ctx } = this;
@@ -2801,7 +2858,7 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawEllen(camera: Camera, x: number, y: number, facing: Facing, now: number, moving: boolean, crouching: boolean) {
+  private drawEllen(camera: Camera, x: number, y: number, facing: Facing, now: number, moving: boolean, crouching: boolean, held: HeldFind | null = null) {
     const { ctx } = this;
     const tile = TILE_SIZE * camera.zoom;
     const screen = camera.worldToScreen(x * TILE_SIZE, y * TILE_SIZE);
@@ -2906,8 +2963,13 @@ export class Renderer {
       ctx.lineCap = 'butt';
     };
 
+    // Up over her head with it, springing a little past where it settles, and down again into the satchel.
+    const lifted = held ? Math.min(1, held.t / 0.12) * Math.min(1, (1 - held.t) / 0.1) * (1 + Math.sin(Math.min(1, held.t / 0.24) * Math.PI) * 0.16) : 0;
+    const handsY = headY - headR * 0.2 - tile * 0.2 * lifted;
+
     // Slim shirt-sleeved arms, swinging opposite the legs.
     const drawArm = (side: number, swing: number) => {
+      if (held) return;
       const armW = Math.max(2, tile * 0.04);
       const sx = isSide ? cx + side * tile * 0.01 : cx + side * (shoulderW - tile * 0.01);
       const sy = shoulderY + tile * 0.025;
@@ -3235,6 +3297,36 @@ export class Renderer {
       ctx.stroke();
       drawHead();
       drawHat();
+    }
+
+    if (held) {
+      // Both arms up, and the find in her hands, drawn over her hat for all to see.
+      const armW = Math.max(2, tile * 0.04);
+      const spread = isSide ? 0.05 : 0.085;
+      for (const side of [-1, 1]) {
+        const sx = cx + side * (shoulderW - tile * 0.01);
+        const hx = cx + side * tile * spread;
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = OUTLINE;
+        ctx.lineWidth = armW + outlineWidth * 2;
+        ctx.beginPath();
+        ctx.moveTo(sx, shoulderY + tile * 0.02);
+        ctx.quadraticCurveTo(cx + side * tile * 0.17, (shoulderY + handsY) / 2, hx, handsY);
+        ctx.stroke();
+        ctx.strokeStyle = ELLEN_APPEARANCE.shirt;
+        ctx.lineWidth = armW;
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+        ctx.fillStyle = ELLEN_APPEARANCE.skin;
+        ctx.beginPath();
+        ctx.arc(hx, handsY, tile * 0.028, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.save();
+      ctx.translate(cx, handsY + tile * 0.02);
+      ctx.scale(Math.max(0.01, lifted), Math.max(0.01, lifted));
+      this.drawPlantSprite(0, 0, tile * 0.72, held.defId, held.variantId, 2, held.seed, 'ground', now);
+      ctx.restore();
     }
 
     // reaching hand while crouched/collecting
@@ -4665,6 +4757,11 @@ export class Renderer {
     }
   }
 
+  private setWeather(state: GameState) {
+    this.rainMix = state.weather.condition === 'rain' ? 1 : 0;
+    this.cloudMix = state.weather.condition === 'overcast' ? 1 : 0;
+  }
+
   private drawWeatherOverlay(camera: Camera, state: GameState, now: number) {
     const { ctx } = this;
     const daylight = daylightFactor(state.clock.totalMinutes);
@@ -4676,11 +4773,9 @@ export class Renderer {
     }
     const rainTarget = state.weather.condition === 'rain' ? 1 : 0;
     const cloudTarget = state.weather.condition === 'overcast' ? 1 : 0;
-    if (this.rainMix < 0) {
-      // First frame: show the weather as it is, no fade-in on load.
-      this.rainMix = rainTarget;
-      this.cloudMix = cloudTarget;
-    } else {
+    // First frame: show the weather as it is, no fade-in on load.
+    if (this.rainMix < 0) this.setWeather(state);
+    else {
       const k = 1 - Math.exp(-Math.max(0, Math.min(250, now - this.lastWeatherAt)) / WEATHER_FADE_MS);
       this.rainMix += (rainTarget - this.rainMix) * k;
       this.cloudMix += (cloudTarget - this.cloudMix) * k;

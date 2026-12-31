@@ -61,7 +61,7 @@ import { PLANTS, specimenName, specimenRarity, rarityRank, RARITY_LABEL, fullNam
 import { findShopItem, type DecorId, type FurnitureId } from '../data/shop';
 import { ZONES } from '../data/zones';
 import type { OutdoorZoneId, ZoneId } from '../types';
-import { tickFox } from '../systems/fox';
+import { tickFox, type FoxTickResult, type Sight } from '../systems/fox';
 import { tickScout, facingToward, SNIFF_MIN, SNIFF_MAX, SNIFF_GAP, FROG_SIGHT, FROG_CATCH_CHANCE } from '../systems/scout';
 import { riverFrogs, alligatorAt, gatorBaskLeftMs, GATOR_BANK, GATOR_RIDE_MS, type FrogAt } from '../systems/wildlife';
 import { overlandWaypoint } from '../data/worldMap';
@@ -69,8 +69,10 @@ import { tickScott, tickChase, newChase, companySpots, truckSpots, CANNABIS } fr
 import type { ScottSpot } from '../data/scottSpots';
 import { tickCat } from '../systems/cat';
 import { spotContent, collectSpot } from '../systems/spots';
+import { FoxtailTrail, foxtailGrowsAt, trimFoxtail } from '../systems/foxtail';
 import { advanceWorld, canPlantAt, computeLushness, type LushField, type WorldAdvance } from '../systems/wild';
-import { GLINT_MS, type GrowthGlint } from '../world/Renderer';
+import { GLINT_MS, type GrowthGlint, type HeldFind, type SceneExtras } from '../world/Renderer';
+import { LOOK_OUT_BACK, LOOK_OUT_SETTLE_MS, awayLine, lookOutView, mostChanged, worthALook } from '../systems/homecoming';
 import { STAGE_LABEL, stageIndexOf, stageOf } from '../systems/growth';
 import { hasFound, recordFound, isEstablished, recordGrown, journalEntryNews } from '../systems/collection';
 import {
@@ -287,6 +289,22 @@ const MYSTERY_QUIET_SECONDS = 90;
 const SECRET_NOTICE_RANGE = 1.0;
 const LUSH_REFRESH_MS = 1500;
 
+/** The valley as painted for a look out over it: where the middle of it is (world px), and how it was drawn. */
+interface LookOutPlate {
+  picture: HTMLCanvasElement;
+  x: number;
+  y: number;
+  zoom: number;
+  density: number;
+}
+
+/** The most pixels that painting may take. */
+const PLATE_PIXELS = 8_000_000;
+/** Real milliseconds Ellen holds a new find up over her head. */
+const HOLD_MS = 1900;
+/** Real seconds the fox has to show a new player the first patch, before a line says it instead. */
+const START_LINE_AFTER = 16;
+
 /** The most growth marks waiting to be seen at once. */
 const GLINTS_MAX = 60;
 
@@ -299,12 +317,6 @@ function spanText(gameMinutes: number): string {
 export function zoneLabel(z: ZoneId, state?: Pick<GameState, 'regions'>): string {
   if (state && z !== 'greenhouse' && state.regions[z]) return state.regions[z]!.name;
   return ZONES[z].name.replace(/^The /, 'the ');
-}
-
-function listZones(zones: string[], state: Pick<GameState, 'regions'>): string {
-  const names = zones.map((z) => zoneLabel(z as ZoneId, state));
-  if (names.length <= 1) return names[0] ?? '';
-  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
 export class Game {
@@ -386,6 +398,16 @@ export class Game {
   private lushAcc = 0;
   private lushDirty = true;
   private started = false;
+  /** The grass coming up behind the fox while it runs. */
+  private foxRun = new FoxtailTrail();
+  /** Real ms (performance.now()) after which the foxtail may be remarked on, the first time a trail is followed. */
+  private foxtailLineAt: number | null = null;
+  /** The find Ellen's holding up, since when (performance.now() ms). */
+  private held: { defId: string; variantId: string; seed: number; start: number } | null = null;
+  /** Real seconds played this visit. */
+  private playedSeconds = 0;
+  /** Looking out over the valley after a time away: waiting for her to be outdoors, or since when (performance.now() ms). */
+  private lookOut: { start: number; hurriedAt: number | null; landedAt: number | null; plate: LookOutPlate | null } | null = null;
   private rafId = 0;
   /** Game-minute timestamp until which Ellen renders in her brief collect/crouch pose. */
   actionAnimUntil = 0;
@@ -488,7 +510,9 @@ export class Game {
   // Mobile browsers often kill a backgrounded tab without warning, so don't
   // wait for the next autosave tick to persist what just happened.
   private saveNow = () => {
-    if (this.started) saveGame(this.state);
+    if (!this.started) return;
+    this.foxRun.settle(this.state);
+    saveGame(this.state);
   };
   private saveWhenHidden = () => {
     if (document.visibilityState === 'hidden') this.saveNow();
@@ -508,9 +532,6 @@ export class Game {
   start() {
     this.started = true;
     this.lastFrame = performance.now();
-    if (this.isNew) {
-      this.hint('start', 'Wild plants grow in patches all over the valley. Walk up and take a cutting.', 'important', () => this.outdoors() && Object.keys(this.state.collection).length === 0);
-    }
     this.rafId = requestAnimationFrame(this.loop);
   }
 
@@ -581,6 +602,7 @@ export class Game {
         if (!this.state.hints.includes(id)) this.state.hints.push(id);
       },
       onDropped: () => this.pendingHints.delete(id),
+      yields: true,
     });
     return true;
   }
@@ -702,10 +724,50 @@ export class Game {
     }
   }
 
+  /** Whether the fox could be standing here, or its grass: open ground, clear of anything solid. */
+  private openToFox = (x: number, y: number): boolean => this.isOpenGround(Math.floor(x), Math.floor(y)) && !isBlockedOutdoor(x, y, this.blockingSet, stallRect(this.state));
+
+  /**
+   * How far Ellen can see on this screen, in tiles, clear of the label and
+   * buttons above her and the controls below. The fox keeps to it.
+   */
+  private sight(): Sight {
+    const { viewW, viewH, zoom } = this.camera;
+    const tiles = (px: number) => Math.max(1.8, px / (TILE_SIZE * zoom));
+    const side = tiles(viewW / 2 - 26);
+    return { left: side, right: side, up: tiles(viewH / 2 - Math.min(132, viewH * 0.2)), down: tiles(viewH / 2 - Math.min(150, viewH * 0.23)) };
+  }
+
+  /** What the fox leaves behind it: grass as it runs, kept if you follow it to the end. */
+  private tendFoxtail(r: FoxTickResult) {
+    const now = performance.now();
+    const fox = this.state.fox;
+    if (r.trailStarted) this.foxRun.rest(fox.x, fox.y);
+    if (fox.behavior === 'fleeing') this.foxRun.run(fox.x, fox.y, now, Math.random, (x, y) => foxtailGrowsAt(this.state, x, y, this.openToFox));
+    if (r.trailLost) this.foxRun.lose(now);
+    if (r.trailEnded) {
+      this.foxRun.keep();
+      this.audio.playToolChime();
+      this.foxtailLineAt = now + 5000;
+    }
+    this.foxRun.tick(this.state, now);
+    // Said once, a moment later, when she's had a chance to turn round and see it.
+    if (this.foxtailLineAt !== null && now > this.foxtailLineAt && this.outdoors()) {
+      this.foxtailLineAt = null;
+      this.hint('foxtail', 'Where the fox ran, foxtail has come up.', 'important', this.outdoors);
+    }
+  }
+
+  /** Something she's never found before: up it goes, over her head. */
+  private holdUp(defId: string, variantId: string) {
+    this.held = { defId, variantId, seed: Math.floor(Math.random() * 1000), start: performance.now() };
+  }
+
   /** Rebuilds everything that depends on which wild scrub has been cleared. */
   private refreshCleared() {
     this.cleared = new Set(this.state.clearedObstacles);
     this.blockingSet = buildBlockingSet(this.obstacles, this.cleared);
+    trimFoxtail(this.state, this.openToFox);
     this.lushDirty = true;
     this.lushAcc = LUSH_REFRESH_MS;
   }
@@ -729,7 +791,7 @@ export class Game {
    * changed. After a long absence the plants you set out yourself get
    * `ecology − elapsed` extra growth on top (see Clock's ecologyMinutesFor).
    */
-  private simulate(elapsed: number, offline: boolean, ecology = elapsed) {
+  private simulate(elapsed: number, offline: boolean, ecology = elapsed, realMs = 0) {
     // Time away is played out from a seed fixed by the moment you left, so
     // the same save comes back to the same garden however it's reopened.
     const rand = offline ? mulberry32(hashString(`away:${this.state.clock.totalMinutes - elapsed}:${elapsed}`)) : Math.random;
@@ -809,16 +871,27 @@ export class Game {
     }
 
     if (offline) {
-      const zones = [...new Set(result.spreads.map((s) => this.state.plants[s.childId]).filter((p) => p?.location.kind === 'wild').map((p) => (p!.location as { zone: string }).zone))];
-      const parts: string[] = [];
-      if (grew.size > 0) parts.push(grew.size === 1 ? 'one of your plants grew' : 'your plants grew');
-      // Specimens don't change stage any more, but they keep filling out.
-      else if (Object.keys(this.state.plants).length > 0 && ecology >= 600) parts.push('your plants filled out');
-      if (result.spreads.length > 0) parts.push(`${result.spreads.length === 1 ? 'a new plant' : `${result.spreads.length} new plants`} came up in ${listZones(zones, this.state)}`);
+      // What the valley did without her is there to be seen; the words only say where to look.
+      const before = this.lush.zoneCover;
+      this.lush = computeLushness(this.state);
+      this.lushDirty = false;
+      this.noticeRegions(true);
+      const place = mostChanged(before, this.lush.zoneCover);
+      this.pushToast(
+        awayLine({
+          span: spanText(elapsed),
+          place: place ? { name: zoneLabel(place, this.state), cover: this.lush.zoneCover[place] } : null,
+          grew: grew.size,
+          cameUp: result.spreads.length,
+          // Specimens don't change stage any more, but they keep filling out.
+          filledOut: Object.keys(this.state.plants).length > 0 && ecology >= 600,
+        }),
+        'info',
+        'important'
+      );
       const titan = result.titans.map((id) => this.state.plants[id]).find((t) => t && t.location.kind === 'wild');
-      if (titan) parts.push(`${result.titans.length === 1 ? `your ${specimenName(titan.defId, titan.variantId)} grew into a Titan` : `${result.titans.length} of your plants grew into Titans`}`);
-      const body = parts.length ? `: ${parts.slice(0, -1).join(', ')}${parts.length > 1 ? ', and ' : ''}${parts[parts.length - 1]}` : '';
-      this.pushToast(`While you were away, ${spanText(elapsed)} passed${body}.`, 'info', 'important');
+      if (titan) this.pushToast(result.titans.length === 1 ? `Your ${specimenName(titan.defId, titan.variantId)} grew into a Titan while you were away.` : `${result.titans.length} of your plants grew into Titans while you were away.`, 'discovery');
+      if (worthALook(result.spreads.length + result.ups.length, realMs)) this.lookOut = { start: 0, hurriedAt: null, landedAt: null, plate: null };
       if (sports.length > 0) this.pushToast(`And something you’ve never seen before is growing among them. Go and look.`, 'discovery');
     }
   }
@@ -858,7 +931,7 @@ export class Game {
     // Wall-clock time, not the rAF timestamp: rAF time restarts near zero on
     // every page load, so it can't measure how long the player was away.
     const clockResult = advanceClock(this.state, Date.now());
-    if (clockResult.elapsedMinutes > 0) this.simulate(clockResult.elapsedMinutes, clockResult.wasOffline, clockResult.ecologyMinutes);
+    if (clockResult.elapsedMinutes > 0) this.simulate(clockResult.elapsedMinutes, clockResult.wasOffline, clockResult.ecologyMinutes, clockResult.realDeltaMs);
     // Growth marks fade a while after they were first seen.
     if (this.glints.length) {
       const t = performance.now();
@@ -866,7 +939,10 @@ export class Game {
     }
     if (tickCommissions(this.state, this.state.clock.totalMinutes)) {
       this.onStateTouched?.();
-      // The board is the way to find out what's wanted; only the very first request is pointed at.
+    }
+    // The board is the way to find out what's wanted; only the very first request is pointed at,
+    // and not until she's growing something she might bring to it.
+    if (!this.state.hints.includes('commission') && this.outdoors() && Object.keys(this.state.plants).length > 0 && openCommission(this.state)?.seen === false) {
       this.hint('commission', 'Someone has pinned a request on the board by the stall.', 'important', () => this.outdoors() && !!openCommission(this.state) && !openCommission(this.state)!.seen);
     }
 
@@ -906,6 +982,11 @@ export class Game {
       }
     }
 
+    this.playedSeconds += dtSeconds;
+    if (this.isNew && this.playedSeconds > START_LINE_AFTER && this.outdoors() && !Object.keys(this.state.collection).length) {
+      this.hint('start', 'Wild plants grow in patches all over the valley. Walk up and take a cutting.', 'important', () => this.outdoors() && Object.keys(this.state.collection).length === 0);
+    }
+
     // Doors are for walking through: the truck stays outside.
     if (!riding) this.handleDoorTransitions();
     this.updateNearestInteractable();
@@ -925,8 +1006,10 @@ export class Game {
         discoveryPoints: DISCOVERY_SPOTS,
         rand: Math.random,
         pickTrailDestination: (rand) => this.pickTrailDestination(rand),
-        isOpen: (x, y) => this.isOpenGround(Math.floor(x), Math.floor(y)) && !isBlockedOutdoor(x, y, this.blockingSet, stallRect(this.state)),
+        isOpen: this.openToFox,
+        sight: this.sight(),
       });
+      this.tendFoxtail(foxResult);
       if (foxResult.revealedDiscoveryId) {
         this.pushToast('The fox lingers here, watching something growing in the shadows.', 'discovery');
         this.audio.playToolChime();
@@ -1009,6 +1092,7 @@ export class Game {
         indoors: this.state.player.inGreenhouse,
         nearbyFrog: this.nearestSittingFrog(frogs),
         chasedFrog: chased,
+        sight: this.state.player.inGreenhouse ? undefined : this.sight(),
       });
       if (event === 'pounced' && chased) this.scoutPounced(chased);
     }
@@ -1057,13 +1141,15 @@ export class Game {
    * A region that has changed enough under the player's plants is worth a
    * word, and once, an offer of a name. Each tier is noticed once.
    */
-  private noticeRegions() {
+  private noticeRegions(whileAway = false) {
     for (const c of checkRegionTiers(this.state, this.lush)) {
+      if (!Object.keys(this.state.regions).length) this.hint('regionName', 'A place that’s changed this much could have a name: Regions, in the journal.', 'important', () => Object.keys(this.state.regions).length === 0);
+      // Told all at once on coming home, it's a list; the line about the time away names the one that matters.
+      if (whileAway) continue;
       const label = regionLabel(this.state, c.zone);
       const what = describeRegion(this.lush.zoneCover[c.zone], this.lush.zoneCount[c.zone], c.character).replace(/\.$/, '').toLowerCase();
       if (c.tier === 1) {
         this.pushToast(`${label} is becoming ${what}.`, 'discovery', 'important');
-        if (!Object.keys(this.state.regions).length) this.hint('regionName', 'A place that’s changed this much could have a name: Regions, in the journal.', 'important', () => Object.keys(this.state.regions).length === 0);
       } else this.pushToast(`${label} is ${what} now.`, 'discovery', 'major');
     }
   }
@@ -1333,14 +1419,11 @@ export class Game {
           if (cost === null) continue;
           const kind = this.world.obstacleAt(tx, ty)!;
           const words = CLEAR_VERB[kind];
-          const tooled = hasClearTool(this.state, kind);
+          // Until she owns the tool for it, a tree is just a tree. The stall is where she finds out it needn't be.
+          if (!hasClearTool(this.state, kind)) continue;
           const afford = this.state.coins >= cost;
-          const label = !tooled
-            ? `${words.name} · needs a ${TOOL_NAME[CLEAR_TOOL[kind]]} from the stall`
-            : afford
-              ? `${words.label} · ${cost} coins`
-              : `${words.name} · ${cost} coins to have it cleared`;
-          consider({ kind: 'rock', id: `${tx},${ty}`, x: tx, y: ty, label, available: tooled && afford }, tx + 0.5, ty + 0.5, kind === 'tree' ? 1.6 : INTERACT_RANGE);
+          const label = afford ? `${words.label} · ${cost} coins` : `${words.name} · ${cost} coins to have it cleared`;
+          consider({ kind: 'rock', id: `${tx},${ty}`, x: tx, y: ty, label, available: afford }, tx + 0.5, ty + 0.5, kind === 'tree' ? 1.6 : INTERACT_RANGE);
         }
       }
       if (isOctober()) {
@@ -1425,6 +1508,8 @@ export class Game {
 
   interactWithNearest() {
     this.audio.init();
+    // Still looking out over the valley: that press was to get on with it.
+    if (this.lookingOut) return this.hurryLookOut();
     const n = this.nearest;
     if (!n) {
       // Nothing in reach: behind the wheel, that means stop here.
@@ -1450,7 +1535,8 @@ export class Game {
         else if (result.newVariant) this.announce(`New variant: ${fullName(defId, variantId)}.${rare}`, rarity);
         else this.pushToast(`Took a cutting of ${name}.${this.stowedNote()}`, 'info');
         this.flourish(spot.x + 0.5, spot.y + 0.5, rarity, !!(result.newSpecies || result.newVariant));
-        this.hint('firstCutting', 'Take it home and pot it in a nursery bed in the greenhouse.', 'important', () => this.carryingCutting());
+        if (result.newSpecies || result.newVariant) this.holdUp(defId, variantId);
+        this.hint('firstCutting', 'Take it home and pot it in a nursery bed in the greenhouse.', 'important', () => this.carryingCutting() && this.outdoors());
         if (this.state.basket.length >= 3) this.hint('market', 'The Plant Stand & Supply by the house buys plants and sells kit.', 'important', () => this.state.basket.length > 0);
         this.lushDirty = true;
       } else if (result.reason === 'basket-full') {
@@ -1866,6 +1952,7 @@ export class Game {
       else if (res.newVariant) this.announce(`New variant: ${name}.`, r);
       else this.pushToast(`Took a cutting of ${specimenName(f.defId, f.variantId)}.`, 'info');
       this.flourish(f.x, f.y, r, !!(res.newSpecies || res.newVariant));
+      if (res.newSpecies || res.newVariant) this.holdUp(f.defId, f.variantId);
     }
     this.onStateTouched?.();
   }
@@ -2379,6 +2466,7 @@ export class Game {
 
   private onZoomKey = (e: KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    this.hurryLookOut();
     if (e.key === '+' || e.key === '=') this.zoomBy(1.15);
     else if (e.key === '-' || e.key === '_') this.zoomBy(1 / 1.15);
   };
@@ -2391,6 +2479,7 @@ export class Game {
   }
 
   private onPointerDown = (e: PointerEvent) => {
+    this.hurryLookOut();
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (this.pointers.size >= 2) {
       // A second finger: it's a pinch, not a tap or a drag. Whatever the
@@ -2835,17 +2924,116 @@ export class Game {
     this.frogSplashes.push({ x: f.x, y: f.y, start: now });
   }
 
+  /** Whether the view is pulled back over the valley just now: the HUD keeps out of it. */
+  get lookingOut(): boolean {
+    return !!this.lookOut?.plate && this.lookOut.landedAt === null;
+  }
+
+  /**
+   * Home after a while: before anything else, a look out over the valley at
+   * what it did without her, and then down to where she's standing. Once,
+   * outdoors, and any key or touch is enough to get on with it. The valley is
+   * painted once, whole, and the view moves over the painting: redrawing it
+   * all at every size on the way down would stutter. Returns whether that was
+   * the whole picture this frame.
+   */
+  private drawLookOut(now: number, scene: SceneExtras): boolean {
+    const l = this.lookOut;
+    if (!l) return false;
+    const { viewW, viewH, zoom, x, y } = this.camera;
+    // Indoors when she came back, it's there when she steps out. Partway through, it's over.
+    if (this.state.player.inGreenhouse) {
+      if (l.plate) this.lookOut = null;
+      return false;
+    }
+    if (this.reducedMotion.matches || this.tools.active) {
+      this.lookOut = null;
+      return false;
+    }
+    if (!l.plate) {
+      const wide = new CameraClass();
+      wide.viewW = viewW / LOOK_OUT_BACK;
+      wide.viewH = viewH / LOOK_OUT_BACK;
+      wide.zoom = zoom;
+      wide.x = x;
+      wide.y = y;
+      const density = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(PLATE_PIXELS / (wide.viewW * wide.viewH)));
+      const picture = this.renderer.paintPlate(wide, density, this.state, this.obstacles, now, this.lush, { ...scene, glints: [], held: null, fade: 0 });
+      if (!picture) {
+        this.lookOut = null;
+        return false;
+      }
+      l.plate = { picture, x, y, zoom, density };
+      // From here, not from before the painting: that took a moment.
+      l.start = performance.now();
+    }
+    const at = Math.max(now, l.start);
+    const move = this.input.getMoveVector();
+    if (l.hurriedAt === null && (move.x !== 0 || move.y !== 0)) l.hurriedAt = at;
+    const view = lookOutView(at - l.start, l.hurriedAt === null ? null : at - l.hurriedAt);
+    if (view.done) l.landedAt ??= at;
+    if (l.landedAt !== null) return false;
+    this.drawPlate(view.back, 1);
+    const seen = new CameraClass();
+    Object.assign(seen, { viewW, viewH, x, y, zoom: zoom * view.back });
+    this.renderer.drawAir(seen, this.state, now);
+    return true;
+  }
+
+  /** Down on the ground again: the painting gives way to the living thing it was a picture of. */
+  private fadeLookOut(now: number) {
+    const l = this.lookOut;
+    if (!l?.plate || l.landedAt === null) return;
+    const left = 1 - (now - l.landedAt) / LOOK_OUT_SETTLE_MS;
+    if (left <= 0) this.lookOut = null;
+    else this.drawPlate(1, left);
+  }
+
+  private drawPlate(back: number, alpha: number) {
+    const p = this.lookOut!.plate!;
+    const { viewW, viewH, x, y } = this.camera;
+    const w = p.picture.width / p.density;
+    const h = p.picture.height / p.density;
+    const { ctx } = this;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // The painting's middle is where she stood when it was painted; keep to her if she's moved since.
+    ctx.drawImage(p.picture, viewW / 2 + ((p.x - x) * p.zoom - w / 2) * back, viewH / 2 + ((p.y - y) * p.zoom - h / 2) * back, w * back, h * back);
+    ctx.restore();
+  }
+
+  private hurryLookOut() {
+    if (this.lookingOut) this.lookOut!.hurriedAt ??= performance.now();
+  }
+
+  private reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)') ?? { matches: false };
+
+  /** How far through holding up her find she is, if she's holding one. */
+  private heldNow(now: number): HeldFind | null {
+    if (!this.held) return null;
+    const t = (now - this.held.start) / HOLD_MS;
+    if (t >= 1) {
+      this.held = null;
+      return null;
+    }
+    return { defId: this.held.defId, variantId: this.held.variantId, seed: this.held.seed, t: Math.max(0, t) };
+  }
+
   private render(now: number) {
     // Arranging the garden, the view can be panned away from Ellen.
     const focus = this.tools.mode.kind === 'yard' && this.outdoorFocus ? this.outdoorFocus : this.state.player;
     this.camera.follow(focus.x, focus.y);
     const crouching = this.state.clock.totalMinutes < this.actionAnimUntil;
     this.frogSplashes = this.frogSplashes.filter((sp) => now - sp.start < 1200);
-    const scene = { gatorRide: this.gatorRide, frogsGone: this.frogsGone, frogSplashes: this.frogSplashes, tools: this.tools.mode, flourishes: this.flourishes, cleared: this.cleared, fade: Math.max(0, 1 - (now - this.fadeFrom) / FADE_MS), kiss: this.chase.kiss, october: isOctober() ? this.octView : null, mysteryCues: this.mysteryCues, glints: this.glints };
+    const scene: SceneExtras = { gatorRide: this.gatorRide, frogsGone: this.frogsGone, frogSplashes: this.frogSplashes, tools: this.tools.mode, flourishes: this.flourishes, cleared: this.cleared, fade: Math.max(0, 1 - (now - this.fadeFrom) / FADE_MS), kiss: this.chase.kiss, october: isOctober() ? this.octView : null, mysteryCues: this.mysteryCues, glints: this.glints, foxtail: this.foxRun.rising, held: this.heldNow(now) };
+    if (this.drawLookOut(now, scene)) return;
     if (this.state.player.inGreenhouse) {
       this.renderer.renderIndoor(this.sceneCamera(), this.state, now, crouching, scene);
     } else {
       this.renderer.renderOutdoor(this.camera, this.state, this.obstacles, now, crouching, this.lush, scene);
+      this.fadeLookOut(now);
     }
   }
 
