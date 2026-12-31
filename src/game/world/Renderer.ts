@@ -443,6 +443,12 @@ const byDepth = (a: Drawable, b: Drawable) => a.y - b.y;
 /** Wading through foxtail, Ellen bends every clump this near. */
 const BRUSHING_REACH = 0.7;
 
+/** Frames the next ground is spread over when there's no hurry. */
+const GROUND_FRAMES = 16;
+/** The soil is blended out in this many strips, each as much work as this many of the other steps, and shared out as such. */
+const SOIL_STRIPS = 12;
+const SOIL_WEIGHT = 6;
+
 interface GroundCache {
   canvas: HTMLCanvasElement;
   /** Zoom, view size, pixel ratio and look it was painted for. */
@@ -694,6 +700,8 @@ export class Renderer {
     const oct = extras.october ?? null;
     this.october = oct;
     this.mysteryCues = extras.mysteryCues?.size ? extras.mysteryCues : null;
+    // Everything goes by the overgrowth the ground shows, so what's sunk into it and what stands on it always agree.
+    if (this.plateDensity === null) lush = this.groundAhead(camera, lush, now);
     yield* this.drawGround(camera, bounds, lush);
     yield;
     this.scenery.beginFrame();
@@ -1274,14 +1282,77 @@ export class Renderer {
    * its edge or anything it shows changes (zoom, the overgrowth, the look).
    */
   private groundCache: GroundCache | null = null;
+  /** The ground that takes over from it, being painted a little each frame. */
+  private nextGround: { steps: Generator<void, GroundCache | null>; key: string; share: number; done: number } | null = null;
+  private spareGround: HTMLCanvasElement | null = null;
+  private groundTook = 60;
+  private groundSeen = { x: 0, y: 0, now: 0 };
+
+  private groundKey(camera: Camera): string {
+    return `${TILE_SIZE * camera.zoom}|${camera.viewW}|${camera.viewH}|${this.dpr}|${this.october ? 1 : 0}`;
+  }
+
+  /**
+   * Painting the whole ground takes far longer than a frame has, and out for
+   * a walk it's wanted every couple of steps: so it's begun a tile before
+   * the edge would show, for where she's heading, and painted a little each
+   * frame behind the one she's on. Returns the overgrowth the ground in use
+   * was painted for, a moment behind what's asked if that has just changed.
+   */
+  private groundAhead(camera: Camera, lush: LushField | null, now: number): LushField | null {
+    const key = this.groundKey(camera);
+    const seen = this.groundSeen;
+    const dt = now - seen.now;
+    const [vx, vy] = dt > 0 ? [(camera.x - seen.x) / dt, (camera.y - seen.y) / dt] : [0, 0];
+    this.groundSeen = { x: camera.x, y: camera.y, now };
+    let gc = this.groundCache;
+    // Another zoom, or been away: there's nothing to go on from, so it's painted outright.
+    if (!gc || gc.key !== key || !(dt >= 0 && dt < 400)) {
+      this.nextGround = null;
+      return lush;
+    }
+    const serves = (pad: number) => groundCacheCovers(gc!, key, gc!.lush, camera.getViewportTileBounds(pad));
+    if (!this.nextGround && (gc.lush !== lush || !serves(2))) {
+      const frame = Math.min(50, Math.max(8, dt));
+      const speed = Math.hypot(vx, vy);
+      const frames = Math.max(3, Math.min(GROUND_FRAMES, speed > 0 ? Math.floor((0.75 * TILE_SIZE) / speed / frame) : GROUND_FRAMES));
+      const lead = Math.min(frames * frame, speed > 0 ? TILE_SIZE / speed : 0);
+      // Whole pixels from the ground it follows, or every blade would shift as it takes over.
+      const from = (at: number, was: number) => was + Math.round((at - was) * camera.zoom) / camera.zoom;
+      const ahead = new Camera();
+      Object.assign(ahead, { x: from(camera.x + vx * lead, gc.camX), y: from(camera.y + vy * lead, gc.camY), zoom: camera.zoom, viewW: camera.viewW, viewH: camera.viewH });
+      this.spareGround ??= document.createElement('canvas');
+      this.nextGround = { steps: this.paintGroundCache(ahead, ahead.getViewportTileBounds(), lush, key, this.spareGround), key, share: Math.ceil(this.groundTook / frames), done: 0 };
+    }
+    const next = this.nextGround;
+    if (next) {
+      // The rest of it at once, if she's got to the edge first.
+      const share = serves(1) ? next.share : Infinity;
+      for (let i = 0; i < share; i++) {
+        const step = next.steps.next();
+        next.done++;
+        if (!step.done) continue;
+        this.nextGround = null;
+        this.groundTook = next.done;
+        if (step.value) {
+          this.spareGround = gc.canvas;
+          this.groundCache = gc = step.value;
+        }
+        break;
+      }
+    }
+    return serves(1) ? gc.lush : lush;
+  }
   private foxtail = new FoxtailArt();
 
   private *drawGround(camera: Camera, bounds: TileBounds, lush: LushField | null): Generator<void, void> {
     const { ctx } = this;
-    const tile = TILE_SIZE * camera.zoom;
-    const key = `${tile}|${camera.viewW}|${camera.viewH}|${this.dpr}|${this.october ? 1 : 0}`;
+    const key = this.groundKey(camera);
     let gc = this.groundCache;
-    if (!gc || !groundCacheCovers(gc, key, lush, camera.getViewportTileBounds(1))) gc = yield* this.paintGroundCache(camera, bounds, lush, key);
+    if (!gc || !groundCacheCovers(gc, key, lush, camera.getViewportTileBounds(1))) {
+      const canvas = this.groundCache?.canvas ?? (typeof document !== 'undefined' ? document.createElement('canvas') : null);
+      gc = this.groundCache = canvas && (yield* this.paintGroundCache(camera, bounds, lush, key, canvas));
+    }
     if (!gc) {
       // No offscreen canvas to be had: paint straight onto the screen, as ever.
       yield* this.paintGround(ctx, camera, bounds, lush);
@@ -1305,8 +1376,8 @@ export class Renderer {
     if (end.alphaReset) ctx.globalAlpha = 1;
   }
 
-  /** Paints the ground for `bounds` into the offscreen layer, remembering where the water goes. */
-  private *paintGroundCache(camera: Camera, bounds: TileBounds, lush: LushField | null, key: string): Generator<void, GroundCache | null> {
+  /** Paints the ground for `bounds` into an offscreen layer. */
+  private *paintGroundCache(camera: Camera, bounds: TileBounds, lush: LushField | null, key: string, canvas: HTMLCanvasElement): Generator<void, GroundCache | null> {
     const tile = TILE_SIZE * camera.zoom;
     // Room for growth leaning past the outermost tiles.
     const pad = Math.ceil(tile * 0.4) + 2;
@@ -1317,8 +1388,6 @@ export class Renderer {
     const w = Math.ceil(br.x) + pad + 2 - left;
     const h = Math.ceil(br.y) + pad + 2 - top;
     const dpr = this.dpr;
-    const canvas = this.groundCache?.canvas ?? (typeof document !== 'undefined' ? document.createElement('canvas') : null);
-    if (!canvas) return null;
     const cw = Math.ceil(w * dpr);
     const ch = Math.ceil(h * dpr);
     if (canvas.width !== cw || canvas.height !== ch) {
@@ -1333,8 +1402,7 @@ export class Renderer {
     g.setTransform(dpr, 0, 0, dpr, -left * dpr, -top * dpr);
     const alphaReset = yield* this.paintGround(g, camera, bounds, lush);
     const end = { fillStyle: g.fillStyle, strokeStyle: g.strokeStyle, lineWidth: g.lineWidth, lineCap: g.lineCap, alphaReset };
-    this.groundCache = { canvas, key, lush, bounds: { ...bounds }, camX: camera.x, camY: camera.y, left, top, end };
-    return this.groundCache;
+    return { canvas, key, lush, bounds: { ...bounds }, camX: camera.x, camY: camera.y, left, top, end };
   }
 
   private groundFieldCanvas(w: number, h: number): HTMLCanvasElement | null {
@@ -1483,11 +1551,28 @@ export class Renderer {
       fillFieldHoles(field.data, fw, fh);
       fieldCtx.putImageData(field, 0, 0);
       const o = camera.worldToScreen(bounds.minX * TILE_SIZE, bounds.minY * TILE_SIZE);
-      const smooth = ctx.imageSmoothingEnabled;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(fieldCanvas, 0, 0, fw, fh, o.x, o.y, fw * tile, fh * tile);
-      ctx.imageSmoothingEnabled = smooth;
+      // Blending it out over the whole view is most of the work there is, so it goes down in strips, cut on whole device pixels to leave no seam.
+      const m = ctx.getTransform();
+      const foot = Math.ceil((o.y + fh * tile) * m.d + m.f);
+      const deep = Math.ceil((fh * tile * m.d) / SOIL_STRIPS);
+      // A copy of its own: another painting may want the shared one between strips.
+      const soil = document.createElement('canvas');
+      soil.width = fw;
+      soil.height = fh;
+      soil.getContext('2d')?.drawImage(fieldCanvas, 0, 0);
+      for (let y = Math.floor(o.y * m.d + m.f); y < foot; y += deep) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.rect(0, y, ctx.canvas.width, deep);
+        ctx.clip();
+        ctx.setTransform(m);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(soil, 0, 0, fw, fh, o.x, o.y, fw * tile, fh * tile);
+        ctx.restore();
+        for (let i = 0; i < SOIL_WEIGHT; i++) yield;
+      }
     }
     yield;
     paintGroundFeatures(ctx, camera, bounds);
@@ -4968,7 +5053,11 @@ export class Renderer {
 
   renderIndoor(camera: Camera, state: GameState, now: number, crouching = false, extras: SceneExtras = NO_EXTRAS) {
     const { ctx } = this;
-    if (this.plateDensity === null) this.canopy.rest();
+    if (this.plateDensity === null) {
+      this.canopy.rest();
+      this.nextGround = null;
+      if (this.spareGround) this.spareGround.width = 0;
+    }
     this.clear('#0b1b19');
     const tile = TILE_SIZE * camera.zoom;
     this.sprites.beginFrame();

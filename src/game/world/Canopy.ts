@@ -10,14 +10,13 @@ import { Camera } from '../engine/Camera';
 // So what stands about is painted into a few layers, cut wherever something
 // moving stands among it (she still walks behind one plant and in front of
 // the next). While one set of layers is on the screen the next is painted
-// behind it, a share each frame, and takes over some fifteen times a second.
-// The plants all sway as they did; a frame costs much the same however many
-// there are.
+// behind it, a share each frame, and takes over some ten times a second. The
+// plants all sway as they did, for a fraction of the drawing.
 
 /** How long a set of layers is shown before the next takes over, in milliseconds, frames allowing. */
-const SET_MS = 66;
+const SET_MS = 100;
 const MIN_SHARES = 4;
-const MAX_SHARES = 8;
+const MAX_SHARES = 12;
 /** On anything that can't keep up with that, a lighter frame is worth more than a finer sway, up to where the sway would show steps. */
 const SLOW_FRAME_MS = 28;
 const SLOW_SET_MS = 200;
@@ -44,17 +43,24 @@ export interface LiveBand {
   hi: number;
 }
 
+/** Something that moves, and how far up and down from it is to be drawn along with it. */
+export interface Mover {
+  y: number;
+  above: number;
+  below: number;
+}
+
 /**
  * Where to cut: a band round each moving thing, and what stands between the
  * bands left to the layers. Bands that touch, or have hardly anything between
  * them, are one band.
  */
-export function planBands(movers: readonly { y: number; reach: number }[], stills: readonly number[], maxLayers = MAX_LAYERS): LiveBand[] {
+export function planBands(movers: readonly Mover[], stills: readonly number[], maxLayers = MAX_LAYERS): LiveBand[] {
   const bands: LiveBand[] = [];
-  for (const m of [...movers].sort((a, b) => a.y - a.reach - (b.y - b.reach))) {
+  for (const m of [...movers].sort((a, b) => a.y - a.above - (b.y - b.above))) {
     const last = bands[bands.length - 1];
-    if (last && m.y - m.reach <= last.hi) last.hi = Math.max(last.hi, m.y + m.reach);
-    else bands.push({ lo: m.y - m.reach, hi: m.y + m.reach });
+    if (last && m.y - m.above <= last.hi) last.hi = Math.max(last.hi, m.y + m.below);
+    else bands.push({ lo: m.y - m.above, hi: m.y + m.below });
   }
   const between = bands.slice(1).map((b, i) => stills.filter((y) => y > bands[i].hi && y < b.lo).length);
   // One layer before the first band, one after the last, and what's left of them in between.
@@ -120,7 +126,7 @@ export interface CanopyScene {
   /** Whatever moves, by name where it has one: how fast it goes says how much is drawn with it. */
   movers: readonly { y: number; id?: string; reach?: number }[];
   /** Where to cut, and how much foxtail there is. */
-  plan: (movers: { y: number; reach: number }[], maxLayers: number) => { bands: LiveBand[]; clumps: number };
+  plan: (movers: Mover[], maxLayers: number) => { bands: LiveBand[]; clumps: number };
   /** Paints a set, pausing after each thing that takes any painting. `now` is about when it will be seen. */
   paint: (set: CanopySet, now: number) => Generator<void, void>;
 }
@@ -133,8 +139,8 @@ export class Canopy {
   private lastAt = 0;
   private frameMs = 16;
   private lastCam = { x: 0, y: 0 };
-  /** Where each named mover last was in depth, and how fast it's been going, in tiles a second. */
-  private gait = new Map<string, { y: number; speed: number }>();
+  /** Where each named mover last was in depth, and how fast it's been going up and down the screen, in tiles a second. */
+  private gait = new Map<string, { y: number; up: number; down: number }>();
   /** How many things the last set took. */
   private took = 0;
   private lastKey = '';
@@ -152,9 +158,9 @@ export class Canopy {
     for (const m of s.movers) {
       if (!m.id) continue;
       const g = this.gait.get(m.id);
-      const v = g && dt > 0 && dt < 400 ? (Math.abs(m.y - g.y) / dt) * 1000 : 0;
+      const v = g && dt > 0 && dt < 400 ? ((m.y - g.y) / dt) * 1000 : 0;
       // Quick to notice something set off, slow to believe it has stopped.
-      this.gait.set(m.id, { y: m.y, speed: Math.max(v, (g?.speed ?? 0) * 0.85) });
+      this.gait.set(m.id, { y: m.y, up: Math.max(-v, (g?.up ?? 0) * 0.85), down: Math.max(v, (g?.down ?? 0) * 0.85) });
     }
     this.on = s.plants >= (this.on ? NOT_WORTH : WORTH);
     if (!this.on) {
@@ -181,7 +187,12 @@ export class Canopy {
     Object.assign(camera, { zoom: s.camera.zoom, x: snap(s.camera.x, s.ground?.x), y: snap(s.camera.y, s.ground?.y), viewW: s.camera.viewW + pad * 2, viewH: s.camera.viewH + pad * 2 });
     const pixels = camera.viewW * camera.viewH * s.dpr * s.dpr;
     const { bands, clumps } = s.plan(
-      s.movers.map((m) => ({ y: m.y, reach: Math.max(m.reach ?? 0, m.id ? Math.min(MOST_REACH, REACH + ((this.gait.get(m.id)?.speed ?? 0) * life * 2) / 1000) : 0.02) })),
+      s.movers.map((m) => {
+        // Only the way it's going: what it has walked past can join a layer.
+        const g = m.id ? this.gait.get(m.id) : undefined;
+        const far = (speed: number) => Math.max(m.reach ?? 0, m.id ? Math.min(MOST_REACH, REACH + (speed * life * 2) / 1000) : 0.02);
+        return { y: m.y, above: far(g?.up ?? 0), below: far(g?.down ?? 0) };
+      }),
       Math.min(MAX_LAYERS, Math.max(2, Math.floor(MOST_PIXELS / (pixels * 2))))
     );
     const layers: CanopyLayer[] = [];
