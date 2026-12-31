@@ -31,7 +31,8 @@ export class StartOverlay {
   private scene = new TitleScene(this.hills);
 
   constructor(
-    private onStart: () => void,
+    /** Steps outside; settles once there's a valley to see behind this. */
+    private onStart: () => Promise<void> | void,
     private onReset: () => void,
     isNew: boolean,
     private summary: () => StartSummary | null = () => null
@@ -125,14 +126,17 @@ export class StartOverlay {
     }
 
     const btn = el('button', 'primary-btn', isNew ? 'Step Outside' : 'Continue');
-    btn.addEventListener('click', () => {
-      this.root.classList.add('leaving');
+    btn.addEventListener('click', async () => {
+      if (this.root.classList.contains('going')) return;
+      // The words go at once; the hills stay until the valley's there to take their place.
+      this.root.classList.add('going');
       window.removeEventListener('keydown', this.onKey);
+      await this.onStart();
+      this.root.classList.add('leaving');
       window.setTimeout(() => {
         this.scene.dispose();
         this.root.remove();
       }, 420);
-      this.onStart();
     });
     body.appendChild(btn);
 
@@ -170,7 +174,7 @@ export class StartOverlay {
    */
   private onKey = (e: KeyboardEvent) => {
     if (e.key !== 'Enter' && e.key !== ' ') return;
-    if (!this.root.isConnected || this.root.classList.contains('leaving')) return;
+    if (!this.root.isConnected || this.root.classList.contains('going')) return;
     const at = document.activeElement;
     if (at && at !== document.body && at !== document.documentElement) return;
     e.preventDefault();

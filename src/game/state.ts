@@ -447,7 +447,7 @@ export interface GameState {
   clearedObstacles: string[];
   foxFinds: FoxFind[];
   foxLog: FoxLog;
-  /** Foxtail grass, come up where the fox ran and was followed (see systems/foxtail.ts): x, y, seed for each clump. */
+  /** Foxtail grass, come up where the fox ran (see systems/foxtail.ts): x, y, seed for each clump. Only ever added to. */
   foxtail: FoxtailClump[];
   /** Putt-putt on the living-room mat. */
   putting: PuttingRecord;

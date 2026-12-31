@@ -3,7 +3,7 @@ import { makeUid } from '../state';
 import type { LandscapeCharacter, OutdoorZoneId, PlantForm } from '../types';
 import { PLANTS, lookFor } from '../data/plants';
 import { GRID_W, GRID_H, zoneAt, isWater, GREENHOUSE_DOOR, GREENHOUSE_BACK_DOOR, GREENHOUSE_SIDE_DOOR, HOUSE_DOOR, HOUSE_BACK_DOOR } from '../data/worldMap';
-import { checkTitans, stageFloat, stageIndexOf, tickGrowth, type StageUp } from './growth';
+import { checkTitans, stageFloat, stageIndexOf, tickGrowth, type GrowthRates, type StageUp } from './growth';
 import { rollSport, crossOf } from './propagation';
 import { hasFound } from './collection';
 import { journalComplete, variantAllowed } from './lineage';
@@ -157,6 +157,30 @@ function wildPlants(state: GameState): OwnedPlant[] {
   return Object.values(state.plants).filter((p) => p.location.kind === 'wild');
 }
 
+/**
+ * Everything growing outdoors, indexed once and kept up as more comes up:
+ * catching up on days away asks about it hundreds of times over.
+ */
+export class Stand {
+  readonly wild: OwnedPlant[] = [];
+  readonly grid = new SpatialGrid<OwnedPlant>(2);
+  readonly perZone: Partial<Record<OutdoorZoneId, number>> = {};
+  readonly perSpecies: Record<string, number> = {};
+
+  constructor(plants: readonly OwnedPlant[]) {
+    for (const p of plants) this.add(p);
+  }
+
+  add(p: OwnedPlant) {
+    if (p.location.kind !== 'wild') return;
+    const { x, y, zone } = p.location;
+    this.wild.push(p);
+    this.grid.insert(x, y, p);
+    this.perZone[zone] = (this.perZone[zone] ?? 0) + 1;
+    this.perSpecies[`${zone}:${p.defId}`] = (this.perSpecies[`${zone}:${p.defId}`] ?? 0) + 1;
+  }
+}
+
 function tooClose(plants: OwnedPlant[] | SpatialGrid<OwnedPlant>, x: number, y: number, spacing = MIN_SPACING): { tooClose: boolean; crowd: number } {
   let crowd = 0;
   let close = false;
@@ -205,21 +229,12 @@ export function spreadStep(
   now: number,
   rand: () => number,
   parents?: (p: OwnedPlant) => boolean,
-  spots: readonly { x: number; y: number }[] = DISCOVERY_SPOTS
+  spots: readonly { x: number; y: number }[] = DISCOVERY_SPOTS,
+  stand = new Stand(Object.values(state.plants))
 ): SpreadEvent[] {
   const events: SpreadEvent[] = [];
-  const wild = wildPlants(state);
+  const { wild, grid, perZone, perSpecies } = stand;
   if (wild.length >= WILD_TOTAL_CAP) return events;
-  const perZone: Partial<Record<OutdoorZoneId, number>> = {};
-  const perSpecies: Record<string, number> = {};
-  for (const p of wild) {
-    if (p.location.kind !== 'wild') continue;
-    perZone[p.location.zone] = (perZone[p.location.zone] ?? 0) + 1;
-    perSpecies[`${p.location.zone}:${p.defId}`] = (perSpecies[`${p.location.zone}:${p.defId}`] ?? 0) + 1;
-  }
-
-  const grid = new SpatialGrid<OwnedPlant>(2);
-  for (const p of wild) if (p.location.kind === 'wild') grid.insert(p.location.x, p.location.y, p);
   // How lively each bed is, worked out once: a varied bed is a livelier ecosystem.
   const bedTier = new Map<string, number>();
   for (const bed of state.gardenBeds) bedTier.set(bed.id, bedLiveliness(state, bed.id).tier);
@@ -261,6 +276,11 @@ export function spreadStep(
       if (tx < 0 || ty < 0 || tx >= GRID_W || ty >= GRID_H) continue;
       const zone = zoneAt(tx, ty);
       if (zone === 'greenhouse') continue;
+      // In a grown valley it's nearly always the neighbours that say no, so they're asked first.
+      if ((perZone[zone] ?? 0) >= WILD_ZONE_CAP) continue;
+      if ((perSpecies[`${zone}:${parent.defId}`] ?? 0) >= WILD_SPECIES_ZONE_CAP) continue;
+      const near = tooClose(grid, x, y, habit.spacing);
+      if (near.tooClose || near.crowd >= CROWD_LIMIT) continue;
       // Water plants seed out onto the water (a lily pad nowhere else); everything else keeps to dry ground.
       const wet = isWater(tx, ty) || inPond(state, x, y);
       if (def.water === 'only' && !wet) continue;
@@ -272,10 +292,6 @@ export function spreadStep(
         if (state.paths.length && onPath(state, x, y, now, true)) continue;
         if (!keepsClear(state, x, y, spots)) continue;
       }
-      if ((perZone[zone] ?? 0) >= WILD_ZONE_CAP) continue;
-      if ((perSpecies[`${zone}:${parent.defId}`] ?? 0) >= WILD_SPECIES_ZONE_CAP) continue;
-      const near = tooClose(grid, x, y, habit.spacing);
-      if (near.tooClose || near.crowd >= CROWD_LIMIT) continue;
 
       let defId = parent.defId;
       let variantId = parent.variantId;
@@ -318,10 +334,7 @@ export function spreadStep(
       };
       if (bed && child.location.kind === 'wild') child.location.bedId = bed.id;
       state.plants[child.id] = child;
-      wild.push(child);
-      grid.insert(x, y, child);
-      perZone[zone] = (perZone[zone] ?? 0) + 1;
-      perSpecies[`${zone}:${parent.defId}`] = (perSpecies[`${zone}:${parent.defId}`] ?? 0) + 1;
+      stand.add(child);
       events.push({ parentId: parent.id, childId: child.id, sport });
       break;
     }
@@ -407,6 +420,22 @@ export function advanceWorld(
   rand: () => number = Math.random,
   gardenExtra = 0
 ): WorldAdvance {
+  const steps = advanceWorldSteps(state, minutes, carry, isOpenGround, rand, gardenExtra);
+  for (;;) {
+    const s = steps.next();
+    if (s.done) return s.value;
+  }
+}
+
+/** advanceWorld, an hour at a time: a long absence can be played out in the gaps between frames, to the same end. */
+export function* advanceWorldSteps(
+  state: GameState,
+  minutes: number,
+  carry: number,
+  isOpenGround: GroundCheck,
+  rand: () => number = Math.random,
+  gardenExtra = 0
+): Generator<void, WorldAdvance> {
   const ups: StageUp[] = [];
   const spreads: SpreadEvent[] = [];
   const sown: string[] = [];
@@ -414,18 +443,32 @@ export function advanceWorld(
   let left = minutes;
   let c = carry;
   const startNow = state.clock.totalMinutes - minutes;
+  const plants = Object.values(state.plants);
+  const rates: GrowthRates = new Map();
+  let stand: Stand | null = null;
+  const spread = (at: number, parents?: (p: OwnedPlant) => boolean) => {
+    stand ??= new Stand(plants);
+    const events = spreadStep(state, isOpenGround, at, rand, parents, DISCOVERY_SPOTS, stand);
+    for (const e of events) plants.push(state.plants[e.childId]);
+    spreads.push(...events);
+  };
   while (left > 1e-9) {
     const dt = Math.min(left, SPREAD_STEP - c);
-    ups.push(...tickGrowth(state, dt));
+    ups.push(...tickGrowth(state, dt, undefined, plants, rates));
     c += dt;
     left -= dt;
     if (c >= SPREAD_STEP - 1e-9) {
       c = 0;
       const at = startNow + (minutes - left);
-      spreads.push(...spreadStep(state, isOpenGround, at, rand));
+      spread(at);
       const seedling = selfSowStep(state, isOpenGround, at, rand);
-      if (seedling) sown.push(seedling.id);
-      titans.push(...checkTitans(state));
+      if (seedling) {
+        sown.push(seedling.id);
+        plants.push(seedling);
+        stand!.add(seedling);
+      }
+      titans.push(...checkTitans(state, plants));
+      yield;
     }
   }
   // The garden's own extra time: dated at the clock's present, since it's
@@ -434,12 +477,13 @@ export function advanceWorld(
   let extra = Number.isFinite(gardenExtra) ? Math.max(0, gardenExtra) : 0;
   while (extra > 1e-9) {
     const dt = Math.min(extra, SPREAD_STEP);
-    ups.push(...tickGrowth(state, dt, isGardenPlant));
+    ups.push(...tickGrowth(state, dt, isGardenPlant, plants, rates));
     extra -= dt;
-    if (dt >= SPREAD_STEP - 1e-9) spreads.push(...spreadStep(state, isOpenGround, now, rand, isGardenPlant));
-    titans.push(...checkTitans(state));
+    if (dt >= SPREAD_STEP - 1e-9) spread(now, isGardenPlant);
+    titans.push(...checkTitans(state, plants));
+    yield;
   }
-  if (minutes > 1e-9 && !titans.length) titans.push(...checkTitans(state));
+  if (minutes > 1e-9 && !titans.length) titans.push(...checkTitans(state, plants));
   return { ups, spreads, sown, titans, carry: c };
 }
 

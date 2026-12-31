@@ -120,7 +120,7 @@ new StartOverlay(
     playing = true;
     hud.setLive(true);
     game.audio.init();
-    game.start();
+    return game.start();
   },
   () => game.resetToNewGame(),
   game.isNew,
@@ -135,6 +135,8 @@ new StartOverlay(
     };
   }
 );
+
+game.prepare();
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

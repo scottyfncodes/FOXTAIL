@@ -2,7 +2,7 @@ import { normalRot, type TurnMode } from '../data/turn';
 import { furnitureTurn } from '../data/furniture';
 import { decorTurn, FLAGSTONE } from '../data/decor';
 import { Camera } from '../engine/Camera';
-import type { GameState, ScoutState, ScottState, CatState, Facing, OwnedPlant, PlacedDecor, GardenBed } from '../state';
+import type { GameState, ScoutState, ScottState, CatState, Facing, FoxtailClump, OwnedPlant, PlacedDecor, GardenBed } from '../state';
 import type { Obstacle } from './Obstacles';
 import type { DiscoverySpot, ZoneId } from '../types';
 import { TILE_SIZE, GRID_W, BRIDGES, GREENHOUSE_FOOTPRINT, GREENHOUSE_DOOR, HOUSE_FOOTPRINT, HOUSE_DOOR, rectContains, zoneAt, isWater, type Rect } from '../data/worldMap';
@@ -128,8 +128,8 @@ export interface SceneExtras {
   frogSplashes?: { x: number; y: number; start: number }[];
   /** Wild plants showing one of the last mysteries' clues after dark (plant id → how). */
   mysteryCues?: Map<string, 'star' | 'eclipse'>;
-  /** Foxtail coming up behind the fox as it runs (what's already there for good is in the save). */
-  foxtail?: readonly RisingFoxtail[];
+  /** The foxtail there is to see, and what's coming up behind the fox as it runs. */
+  foxtail?: { standing: readonly FoxtailClump[]; rising: readonly RisingFoxtail[] };
   /** Something she's never found before, held up overhead: 0 as she lifts it … 1 as it goes in the satchel. */
   held?: HeldFind | null;
   /** New growth to mark with drifting motes the first time it's on screen (the renderer sets seenAt). */
@@ -455,7 +455,7 @@ export function groundCacheCovers(gc: Pick<GroundCache, 'key' | 'lush' | 'bounds
  * breathing ring on the ground and the little leaf above) — could land
  * inside a view of w×h CSS px. Generous by a few pixels.
  */
-export function wildPlantOnScreen(x: number, y: number, tile: number, spread: number, sprite: { w: number; h: number; oy: number } | null, cue: boolean, w: number, h: number): boolean {
+export function wildPlantOnScreen(x: number, y: number, tile: number, spread: number, sprite: { w: number; h: number; ox: number; oy: number } | null, cue: boolean, w: number, h: number): boolean {
   // Shadow.
   let minX = x - spread;
   let maxX = x + spread;
@@ -463,10 +463,11 @@ export function wildPlantOnScreen(x: number, y: number, tile: number, spread: nu
   let maxY = y + tile * 0.04 + spread * 0.4;
   if (sprite) {
     // Either way round, and leaning with the wind (a skew of at most 0.08 about its base).
-    const lean = sprite.h * 0.1;
+    const lean = Math.max(sprite.oy, sprite.h) * 0.1;
+    const side = Math.max(sprite.ox, sprite.w - sprite.ox) + lean;
     const by = y + tile * 0.05;
-    minX = Math.min(minX, x - sprite.w - lean);
-    maxX = Math.max(maxX, x + sprite.w + lean);
+    minX = Math.min(minX, x - side);
+    maxX = Math.max(maxX, x + side);
     minY = Math.min(minY, by - sprite.oy);
     maxY = Math.max(maxY, by - sprite.oy + sprite.h);
   }
@@ -622,7 +623,7 @@ export class Renderer {
    * see far more than the screen does. Everything is drawn in full, however
    * long it takes, so it's for a single picture, never for every frame.
    */
-  paintPlate(camera: Camera, density: number, state: GameState, obstacles: Obstacle[], now: number, lush: LushField | null, extras: SceneExtras): HTMLCanvasElement | null {
+  *paintPlate(camera: Camera, density: number, state: GameState, obstacles: Obstacle[], now: number, lush: LushField | null, extras: SceneExtras, keepGround = false): Generator<void, HTMLCanvasElement | null> {
     const canvas = document.createElement('canvas');
     canvas.width = Math.ceil(camera.viewW * density);
     canvas.height = Math.ceil(camera.viewH * density);
@@ -634,15 +635,21 @@ export class Renderer {
     const builds = this.sprites.maxBuildsPerFrame;
     this.ctx = g;
     this.plateDensity = density;
+    const ground = this.groundCache;
+    if (!keepGround) this.groundCache = null;
     this.sprites.maxBuildsPerFrame = Infinity;
     try {
-      this.renderOutdoor(camera, state, obstacles, now, false, lush, extras);
+      yield* this.outdoorSteps(camera, state, obstacles, now, false, lush, extras);
     } finally {
       this.ctx = screen;
       this.plateDensity = null;
       this.sprites.maxBuildsPerFrame = builds;
-      // Its ground was painted for a view this size: let it go rather than hold on to it.
-      this.groundCache = null;
+      // Unless it's the very view that's coming up, its ground is no use to anyone: let it go, its pixels too, now rather than whenever.
+      if (!keepGround) {
+        const own = this.groundCache as GroundCache | null;
+        if (own) own.canvas.width = 0;
+        this.groundCache = ground;
+      }
     }
     return canvas;
   }
@@ -654,6 +661,12 @@ export class Renderer {
   }
 
   renderOutdoor(camera: Camera, state: GameState, obstacles: Obstacle[], now: number, crouching = false, lush: LushField | null = null, extras: SceneExtras = NO_EXTRAS) {
+    const steps = this.outdoorSteps(camera, state, obstacles, now, crouching, lush, extras);
+    while (!steps.next().done);
+  }
+
+  /** The valley outdoors, from the ground up, with a place to pause after the ground and after each thing that stands on it. */
+  private *outdoorSteps(camera: Camera, state: GameState, obstacles: Obstacle[], now: number, crouching: boolean, lush: LushField | null, extras: SceneExtras): Generator<void, void> {
     const zoneHere = zoneAt(Math.floor(state.player.x), Math.floor(state.player.y));
     this.clear(ZONES[zoneHere].tint);
     this.sprites.beginFrame();
@@ -664,7 +677,8 @@ export class Renderer {
     const oct = extras.october ?? null;
     this.october = oct;
     this.mysteryCues = extras.mysteryCues?.size ? extras.mysteryCues : null;
-    this.drawGround(camera, bounds, now, lush);
+    yield* this.drawGround(camera, bounds, lush);
+    yield;
     this.scenery.beginFrame();
     const sun = sunAt(state.clock.totalMinutes, Math.max(this.cloudMix, this.rainMix, 0));
     this.sun = sun;
@@ -858,7 +872,7 @@ export class Renderer {
         },
       });
     }
-    this.foxtail.collect(this.ctx, camera, state.foxtail, extras.foxtail ?? [], state.player, now, this.dpr, inView, drawables);
+    this.foxtail.collect(this.ctx, camera, extras.foxtail?.standing ?? state.foxtail, extras.foxtail?.rising ?? [], state.player, now, this.dpr, inView, drawables);
     if (state.fox.visible && !state.player.inGreenhouse) {
       const fade = foxFade(state);
       drawables.push({ y: state.fox.y, draw: () => this.atScale(camera, state.fox.x, state.fox.y, CHARACTER_SCALE.fox, () => drawFoxArt(this.ctx, camera, state.fox, now, fade)) });
@@ -940,7 +954,10 @@ export class Renderer {
     }
     if (oct) this.octoberDrawables(camera, state, oct, drawables, inView, now);
     drawables.sort((a, b) => a.y - b.y);
-    for (const d of drawables) d.draw();
+    for (const d of drawables) {
+      d.draw();
+      yield;
+    }
     if (oct) {
       for (const e of oct.events) {
         if (e.kind === 'rustle') drawRustle(this.ctx, camera, e);
@@ -1127,15 +1144,15 @@ export class Renderer {
   private groundCache: GroundCache | null = null;
   private foxtail = new FoxtailArt();
 
-  private drawGround(camera: Camera, bounds: TileBounds, now: number, lush: LushField | null) {
+  private *drawGround(camera: Camera, bounds: TileBounds, lush: LushField | null): Generator<void, void> {
     const { ctx } = this;
     const tile = TILE_SIZE * camera.zoom;
     const key = `${tile}|${camera.viewW}|${camera.viewH}|${this.dpr}|${this.october ? 1 : 0}`;
     let gc = this.groundCache;
-    if (!gc || !groundCacheCovers(gc, key, lush, camera.getViewportTileBounds(1))) gc = this.paintGroundCache(camera, bounds, lush, key);
+    if (!gc || !groundCacheCovers(gc, key, lush, camera.getViewportTileBounds(1))) gc = yield* this.paintGroundCache(camera, bounds, lush, key);
     if (!gc) {
       // No offscreen canvas to be had: paint straight onto the screen, as ever.
-      this.paintGround(ctx, camera, bounds, lush);
+      yield* this.paintGround(ctx, camera, bounds, lush);
       return;
     }
     // How far the view has slid since the ground was painted, snapped to whole
@@ -1157,7 +1174,7 @@ export class Renderer {
   }
 
   /** Paints the ground for `bounds` into the offscreen layer, remembering where the water goes. */
-  private paintGroundCache(camera: Camera, bounds: TileBounds, lush: LushField | null, key: string): GroundCache | null {
+  private *paintGroundCache(camera: Camera, bounds: TileBounds, lush: LushField | null, key: string): Generator<void, GroundCache | null> {
     const tile = TILE_SIZE * camera.zoom;
     // Room for growth leaning past the outermost tiles.
     const pad = Math.ceil(tile * 0.4) + 2;
@@ -1182,7 +1199,7 @@ export class Renderer {
     g.globalAlpha = 1;
     g.clearRect(0, 0, cw, ch);
     g.setTransform(dpr, 0, 0, dpr, -left * dpr, -top * dpr);
-    const alphaReset = this.paintGround(g, camera, bounds, lush);
+    const alphaReset = yield* this.paintGround(g, camera, bounds, lush);
     const end = { fillStyle: g.fillStyle, strokeStyle: g.strokeStyle, lineWidth: g.lineWidth, lineCap: g.lineCap, alphaReset };
     this.groundCache = { canvas, key, lush, bounds: { ...bounds }, camX: camera.x, camY: camera.y, left, top, end };
     return this.groundCache;
@@ -1206,9 +1223,10 @@ export class Renderer {
 
   /**
    * The ground itself, tile by tile, with the creek and its bridges laid
-   * into it. Returns whether it left globalAlpha set back to 1.
+   * into it, a row or a handful of tiles between each place to pause.
+   * Returns whether it left globalAlpha set back to 1.
    */
-  private paintGround(ctx: CanvasRenderingContext2D, camera: Camera, bounds: TileBounds, lush: LushField | null): boolean {
+  private *paintGround(ctx: CanvasRenderingContext2D, camera: Camera, bounds: TileBounds, lush: LushField | null): Generator<void, boolean> {
     let alphaReset = false;
     const tile = TILE_SIZE * camera.zoom;
     const size = Math.ceil(tile) + 1;
@@ -1237,6 +1255,7 @@ export class Renderer {
     const field = fieldCtx ? fieldCtx.createImageData(fw, fh) : null;
 
     for (let ty = bounds.minY; ty <= bounds.maxY; ty++) {
+      yield;
       for (let tx = bounds.minX; tx <= bounds.maxX; tx++) {
         const screen = camera.worldToScreen(tx * TILE_SIZE, ty * TILE_SIZE);
         const sx = Math.floor(screen.x);
@@ -1338,15 +1357,19 @@ export class Renderer {
       ctx.drawImage(fieldCanvas, 0, 0, fw, fh, o.x, o.y, fw * tile, fh * tile);
       ctx.imageSmoothingEnabled = smooth;
     }
+    yield;
     paintGroundFeatures(ctx, camera, bounds);
+    yield;
     paintTroddenGround(ctx, camera, GREENHOUSE_DOOR.x + 0.5, GREENHOUSE_DOOR.y + 0.5, 1.9, 0.95);
     paintTroddenGround(ctx, camera, HOUSE_DOOR.x + 0.5, HOUSE_DOOR.y + 0.4, 1.5, 0.8);
     paintCreekBed(ctx, camera, bounds);
+    yield;
     // The verge goes down first, straight onto the soil; litter and the carpet lie over it.
     if (vergeTiles.length) {
       const pad = VergeTiles.pad(tile);
       const w = Math.round(tile) + pad * 2;
-      for (const t of vergeTiles) {
+      for (const [i, t] of vergeTiles.entries()) {
+        if (i % 32 === 31) yield;
         const c = (this.october ? this.autumnVerges : this.verges).get(t.zone, t.level, t.variant, t.shore, tile);
         if (!c) continue;
         ctx.globalAlpha = t.alpha;
@@ -1360,6 +1383,7 @@ export class Renderer {
       ctx.fillStyle = BLOB_COLORS[kind];
       ctx.fill(blobs[kind]!);
     }
+    yield;
     ctx.fillStyle = 'rgba(16,40,14,0.35)';
     ctx.fill(coverDark);
     ctx.fillStyle = 'rgba(120,170,80,0.28)';
@@ -1371,7 +1395,8 @@ export class Renderer {
     // The carpet goes on last, over the litter, in the colour of what grows there.
     if (lush && carpetTiles.length) {
       const pad = Math.ceil(Math.round(tile) * 0.3);
-      for (const t of carpetTiles) {
+      for (const [i, t] of carpetTiles.entries()) {
+        if (i % 32 === 31) yield;
         const c = this.carpetTile(t.ch, lush.leaf[t.li * 3], lush.leaf[t.li * 3 + 1], lush.leaf[t.li * 3 + 2], lush.pale[t.li], t.dense, t.variant, tile);
         if (!c) continue;
         // The carpet thins out toward the edge of the overgrowth rather than stopping at a tile line.

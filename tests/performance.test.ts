@@ -277,3 +277,47 @@ describe('the frame loop, out of sight', () => {
     }
   });
 });
+
+describe('plant pictures are only as big as the plant', () => {
+  it('measures each once, for every zoom, and leaves out the empty rest', async () => {
+    const { PlantSpriteCache } = await import('../src/game/world/PlantArt');
+    let reads = 0;
+    // A canvas on which every plant is a block from a tile left of its base to half a tile right, two tiles tall.
+    const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (this: HTMLCanvasElement) {
+      let at = [1, 0, 0, 1, 0, 0];
+      return new Proxy({} as Record<string, unknown>, {
+        get: (_t, k) => {
+          if (k === 'canvas') return this;
+          if (k === 'setTransform') return (...m: number[]) => (at = m);
+          if (k === 'createLinearGradient' || k === 'createRadialGradient') return () => ({ addColorStop() {} });
+          if (k === 'getImageData')
+            return (_x: number, _y: number, w: number, h: number) => {
+              reads++;
+              const data = new Uint8ClampedArray(w * h * 4);
+              // Measured at 11 px a tile.
+              for (let y = Math.max(0, Math.round(at[5] - 22)); y < Math.min(h, at[5]); y++) for (let x = Math.max(0, Math.round(at[4] - 11)); x < Math.min(w, at[4] + 5); x++) data[(y * w + x) * 4 + 3] = 255;
+              return { data };
+            };
+          return () => {};
+        },
+        set: () => true,
+      }) as unknown as CanvasRenderingContext2D;
+    } as never);
+    try {
+      const cache = new PlantSpriteCache();
+      for (const unit of [24, 44, 88]) {
+        const s = cache.get('pothos', 'golden', 6, 0, unit, 'ground', 2)!;
+        // The plant, and no more than half a tile of margin round it.
+        expect(s.ox).toBeGreaterThanOrEqual(unit);
+        expect(s.ox).toBeLessThan(unit * 1.5);
+        expect(s.w - s.ox).toBeGreaterThanOrEqual(unit * 0.45);
+        expect(s.w - s.ox).toBeLessThan(unit);
+        expect(s.oy).toBeLessThan(unit * 2.5);
+        expect(s.canvas.width).toBe(Math.ceil(s.w * 2));
+      }
+      expect(reads).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});

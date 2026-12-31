@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createNewGame, type GameState } from '../src/game/state';
 import { tickFox, towardEdge, NOTICED_AFTER, type FoxTickContext, type Sight } from '../src/game/systems/fox';
-import { FoxtailTrail, FOXTAIL_MAX, RISE_MS, WITHER_MS, foxtailGrowsAt, risen, trimFoxtail } from '../src/game/systems/foxtail';
+import { FoxtailTrail, FOXTAIL_ROOM, RISE_MS, foxtailGrowsAt, foxtailInSight, foxtailRoom, risen } from '../src/game/systems/foxtail';
 import { migrateSave } from '../src/game/engine/SaveManager';
 import { DISCOVERY_SPOTS } from '../src/game/data/discoveryPoints';
 import { tickScout } from '../src/game/systems/scout';
@@ -139,7 +139,7 @@ describe('foxtail', () => {
     for (let x = 50; x <= 70; x += 0.15) t.run(x, 30, now, rand, grows);
   };
 
-  it('comes up behind the fox, and stays once it has been followed', () => {
+  it('comes up behind the fox, and stays', () => {
     const state = createNewGame();
     const t = new FoxtailTrail();
     run(t);
@@ -149,20 +149,10 @@ describe('foxtail', () => {
     expect(risen(t.rising[0], RISE_MS * 2)).toBe(1);
     t.tick(state, 100);
     expect(state.foxtail).toHaveLength(0);
-    t.keep();
-    t.tick(state, RISE_MS * 2);
-    expect(state.foxtail.length).toBeGreaterThan(25);
+    const up = t.rising.length;
+    expect(t.tick(state, RISE_MS * 2)).toHaveLength(up);
+    expect(state.foxtail).toHaveLength(up);
     expect(t.rising).toHaveLength(0);
-  });
-
-  it('withers if the fox is lost', () => {
-    const state = createNewGame();
-    const t = new FoxtailTrail();
-    run(t);
-    t.lose(5000);
-    t.tick(state, 5000 + WITHER_MS + 60_000);
-    expect(t.rising).toHaveLength(0);
-    expect(state.foxtail).toHaveLength(0);
   });
 
   it('is kept even if the game is closed while the last of it is coming up', () => {
@@ -170,32 +160,42 @@ describe('foxtail', () => {
     const t = new FoxtailTrail();
     run(t);
     t.settle(state);
-    expect(state.foxtail).toHaveLength(0);
-    t.keep();
-    t.settle(state);
     expect(state.foxtail.length).toBeGreaterThan(25);
   });
 
-  it('never comes up on worked ground or a bridge, and goes when the ground is worked', () => {
+  it('never comes up on worked ground or a bridge, and is only out of sight under what’s made on top of it', () => {
     const state = createNewGame();
     const b = BRIDGES[0];
     expect(foxtailGrowsAt(state, b.x + b.w / 2, b.y + b.h / 2, open)).toBe(false);
     expect(foxtailGrowsAt(state, 58, 30, (x, y) => !isWater(Math.floor(x), Math.floor(y)))).toBe(true);
     state.foxtail = [[58, 30, 1], [70, 30, 2]];
     state.gardenBeds.push({ id: 'b', x: 57, y: 29, w: 2, h: 2, shape: 'rect', createdAt: 0 } as unknown as GameState['gardenBeds'][number]);
-    expect(trimFoxtail(state, open)).toBe(true);
-    expect(state.foxtail).toEqual([[70, 30, 2]]);
+    expect(foxtailInSight(state, open)).toEqual([[70, 30, 2]]);
+    expect(state.foxtail).toHaveLength(2);
+    // Filled back in, it's there again.
+    state.gardenBeds = [];
+    expect(foxtailInSight(state, open)).toEqual(state.foxtail);
   });
 
-  it('lets the oldest go rather than fill the save', () => {
+  it('never loses a clump, and a way the fox often runs grows thick rather than without end', () => {
     const state = createNewGame();
-    state.foxtail = Array.from({ length: FOXTAIL_MAX }, (_, i) => [1, 1, i]);
-    const t = new FoxtailTrail();
-    run(t);
-    t.keep();
-    t.settle(state);
-    expect(state.foxtail).toHaveLength(FOXTAIL_MAX);
-    expect(state.foxtail[0][2]).toBeGreaterThan(0);
+    const rand = mulberry32(9);
+    const sizes: number[] = [];
+    let first: GameState['foxtail'] = [];
+    for (let n = 0; n < 200; n++) {
+      const t = new FoxtailTrail();
+      t.rest(50, 30);
+      for (let x = 50; x <= 70; x += 0.15) {
+        t.run(x, 30, 0, rand, (cx, cy) => foxtailRoom(state, cx, cy));
+        t.settle(state);
+      }
+      if (n === 0) first = [...state.foxtail];
+      sizes.push(state.foxtail.length);
+    }
+    expect(state.foxtail.slice(0, first.length)).toEqual(first);
+    // Two hundred runs down one line: no more than there's ground for, a clump to its own bit of room.
+    expect(sizes[199]).toBeLessThan((20 * 2.2) / (FOXTAIL_ROOM * FOXTAIL_ROOM * 0.8));
+    expect(sizes[199] - sizes[150]).toBeLessThan(12);
   });
 
   it('loads from a save made before it, and that valley’s next fox is one to follow', () => {

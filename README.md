@@ -208,15 +208,16 @@ grow in patches all over it.
   and the first thing it does is trot over to the nearest patch and wait by
   it for you. Later, it runs: never out of sight, whatever the size of your
   screen, and it keeps stopping to look back. Where it runs, foxtail grass
-  comes up behind it. Follow it all the way and the grass stays in the valley
-  for good, a line of plumes from where it first looked at you to where it
-  slipped away; lose it, and the grass goes too. (Nothing says so, and
-  nothing counts them. Dig a bed or carve a path through and it's cleared.)
+  comes up behind it and stays in the valley for good: a line of plumes from
+  where it first looked at you to wherever you parted, however far you went
+  along. (Nothing says so, and nothing counts them. A bed or a path laid over
+  some only covers it: take it up, and the grass is still there.)
   A rare plant it shows you in one of its secret patches doesn't grow back
   there: after you've picked it, it turns up now and then in a different
   patch of the same region, never the same one twice running.
 - **Follow Scout.** Every few hours out walking, Scout catches a scent and
-  runs off a little way ahead. Follow her: she'll be standing over a
+  runs off a little way ahead. Follow her, if you're curious (she waits a
+  little, then trots back to you either way): she'll be standing over a
   curiosity — a hedgehog, a lost golf ball, a geode — nose down and tail
   going, waiting for you to come and see. Everything found comes home in
   some form: Ellen's framed sketches of the creatures and insects fill the
@@ -456,8 +457,8 @@ furniture and garden pieces). Esc also closes whatever panel is open. Progress a
   (plant, arrange, bed, path), driven in world coordinates.
 - `src/game/systems/landscape.ts` (beds, raised beds, paths, composting, precise planting,
   transplanting), `furniture.ts` (free indoor placement), `fox.ts` +
-  `foxFinds.ts` (trails and what's at the end), `foxtail.ts` (the grass a
-  followed trail leaves, drawn by `world/FoxtailArt.ts`), `spatial.ts` (spatial hash
+  `foxFinds.ts` (trails and what's at the end), `foxtail.ts` (the grass the
+  fox leaves where it runs, drawn by `world/FoxtailArt.ts`), `spatial.ts` (spatial hash
   for plant queries).
 - `src/game/systems/putting.ts` and `src/game/systems/minigames/` — the
   little games as pure, deterministic simulations (`puttingCourses.ts` lists
